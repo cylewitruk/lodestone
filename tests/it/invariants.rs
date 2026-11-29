@@ -582,6 +582,87 @@ fn chunking_settings_change_rechunks() {
     assert_eq!(again.files_changed, 0);
 }
 
+/// Small edits update the vector indexes in place, counting the vectors they remove; a re-chunk
+/// that removes a large share of them builds both indexes anew instead, and ends with them built
+/// anew though it spans several batches, so no removed nodes remain in their graphs.
+#[test]
+fn a_full_rechunk_rebuilds_the_vector_indexes() {
+    let root = fixture();
+    write_helpers(&root, "Generated");
+    let data = tempdir();
+    let config = |module_chunks| {
+        let mut config = Config {
+            data_dir: Some(data.clone()),
+            doc_vectors: true,
+            module_chunks,
+            ..Config::default()
+        };
+        config.rerank.enabled = false;
+        config
+    };
+    let e = Engine::with_embedder(config(false), Arc::new(hash_embedder())).unwrap();
+    let w = e.register(&root).unwrap();
+    e.index_blocking(&w, IndexOptions::default()).unwrap();
+    assert_eq!(w.manifest().unwrap().vectors_removed, 0);
+    write(&root, "notes.txt", "Edited notes about the project.\n");
+    e.index_blocking(&w, IndexOptions::default()).unwrap();
+    assert_eq!(w.manifest().unwrap().vectors_removed, 1, "edited in place");
+    drop((e, w));
+
+    let e = Engine::with_embedder(config(true), Arc::new(hash_embedder())).unwrap();
+    let w = e.register(&root).unwrap();
+    let r = e.index_blocking(&w, IndexOptions::default()).unwrap();
+    assert!(r.files_changed > 1, "{r:?}");
+    assert_eq!(w.manifest().unwrap().vectors_removed, 0, "rebuilt");
+    let snap = w.snapshot();
+    assert_eq!(snap.vectors.len(), snap.items.len());
+    let documented = snap.items.values().filter(|r| r.item.doc_text().is_some());
+    assert_eq!(snap.doc_vectors.len(), documented.count());
+    assert!(!snap.doc_vectors.is_empty());
+    assert_eq!(
+        search(&e, &root, "retry_with_backoff").results[0].name,
+        "retry_with_backoff"
+    );
+}
+
+/// Writes 300 one-item files: three indexing batches, the last too small to rebuild the vector
+/// indexes on its own.
+fn write_helpers(root: &Path, doc: &str) {
+    for i in 0..300 {
+        write(
+            root,
+            &format!("core/src/gen/m{i}.rs"),
+            &format!("/// {doc} helper number {i}.\npub fn helper_{i}() {{}}\n"),
+        );
+    }
+}
+
+/// A pass whose rebuilt vector indexes cannot be saved keeps counting the removals they would
+/// have cleared.
+#[test]
+fn removals_stay_counted_until_rebuilt_vectors_are_saved() {
+    let root = fixture();
+    write_helpers(&root, "Generated");
+    let data = tempdir();
+    let e = Engine::with_embedder(
+        Config {
+            data_dir: Some(data.clone()),
+            ..Config::default()
+        },
+        Arc::new(hash_embedder()),
+    )
+    .unwrap();
+    let w = e.register(&root).unwrap();
+    e.index_blocking(&w, IndexOptions::default()).unwrap();
+    write_helpers(&root, "Edited");
+    // A directory where the checkpoint goes: saving it fails.
+    let vectors = w.dir.join("vectors.usearch");
+    fs::remove_file(&vectors).unwrap();
+    fs::create_dir(&vectors).unwrap();
+    assert!(e.index_blocking(&w, IndexOptions::default()).is_err());
+    assert!(w.manifest().unwrap().vectors_removed > 0);
+}
+
 /// A change to one extension's chunking (a user query overlay, a remapped extension) re-chunks
 /// only that extension's files on the next full index.
 #[test]
