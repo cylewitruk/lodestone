@@ -1,7 +1,7 @@
 //! Language registry: compiled-in grammars plus grammars discovered through tree-sitter's own
 //! config. A language is a grammar, its tags query (merged with lodestone's supplementary
-//! overlay) and an optional tests query. Component formats (see `component`) are
-//! registered alongside. Nothing here knows about any specific language.
+//! overlay), an optional tests query and an optional docs query. Component formats (see
+//! `component`) are registered alongside. Nothing here knows about any specific language.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
@@ -14,6 +14,7 @@ use tree_sitter_tags::TagsConfiguration;
 
 use super::TEXT_LANGUAGE;
 use super::component::{self, Component};
+use super::docs::DocsQuery;
 use crate::config::LanguagesConfig;
 
 /// Where a language came from.
@@ -28,6 +29,7 @@ pub struct Language {
     pub grammar: Grammar,
     pub tags: TagsConfiguration,
     pub tests: Option<Query>,
+    pub docs: Option<DocsQuery>,
     pub extensions: Vec<String>,
     pub origin: Origin,
     /// Hash of the query texts, so index-time chunking changes are detectable.
@@ -61,6 +63,7 @@ const OVERLAYS: &[(&str, &str, &str)] = &[
         "tests",
         include_str!("../../queries/rust/tests.scm"),
     ),
+    ("rust", "docs", include_str!("../../queries/rust/docs.scm")),
     (
         "python",
         "tags",
@@ -70,6 +73,11 @@ const OVERLAYS: &[(&str, &str, &str)] = &[
         "python",
         "tests",
         include_str!("../../queries/python/tests.scm"),
+    ),
+    (
+        "python",
+        "docs",
+        include_str!("../../queries/python/docs.scm"),
     ),
     (
         "markdown",
@@ -87,6 +95,11 @@ const OVERLAYS: &[(&str, &str, &str)] = &[
         include_str!("../../queries/typescript/tests.scm"),
     ),
     (
+        "typescript",
+        "docs",
+        include_str!("../../queries/javascript/docs.scm"),
+    ),
+    (
         "tsx",
         "tags",
         include_str!("../../queries/typescript/tags.scm"),
@@ -97,11 +110,22 @@ const OVERLAYS: &[(&str, &str, &str)] = &[
         include_str!("../../queries/typescript/tests.scm"),
     ),
     (
+        "tsx",
+        "docs",
+        include_str!("../../queries/javascript/docs.scm"),
+    ),
+    (
         "javascript",
         "tests",
         include_str!("../../queries/javascript/tests.scm"),
     ),
+    (
+        "javascript",
+        "docs",
+        include_str!("../../queries/javascript/docs.scm"),
+    ),
     ("go", "tests", include_str!("../../queries/go/tests.scm")),
+    ("go", "docs", include_str!("../../queries/go/docs.scm")),
     ("java", "tags", include_str!("../../queries/java/tags.scm")),
     (
         "java",
@@ -385,12 +409,17 @@ impl LanguageRegistry {
             let mut tags_parts = vec![overlay(&user_overlays, b.name, "tags")];
             tags_parts.extend(b.tags.iter().map(|s| s.to_string()));
             let tests = overlay(&user_overlays, b.name, "tests");
+            let docs = overlay(&user_overlays, b.name, "docs");
+            let queries = QueryTexts {
+                tags: &tags_parts.join("\n"),
+                locals: b.locals,
+                tests: &tests,
+                docs: &docs,
+            };
             match build_language(
                 b.name,
                 b.grammar,
-                &tags_parts.join("\n"),
-                b.locals,
-                &tests,
+                queries,
                 b.extensions.iter().map(|s| s.to_string()).collect(),
                 Origin::Builtin,
             ) {
@@ -506,12 +535,17 @@ impl LanguageRegistry {
             let locals = read_all(&conf.locals_filenames, "locals.scm");
             let tests = overlay(user_overlays, &name, "tests")
                 + &fs::read_to_string(conf.root_path.join("queries/tests.scm")).unwrap_or_default();
+            let docs = overlay(user_overlays, &name, "docs");
+            let queries = QueryTexts {
+                tags: &tags,
+                locals: &locals,
+                tests: &tests,
+                docs: &docs,
+            };
             match build_language(
                 &name,
                 grammar,
-                &tags,
-                &locals,
-                &tests,
+                queries,
                 conf.file_types.clone(),
                 Origin::External(conf.root_path.clone()),
             ) {
@@ -654,15 +688,27 @@ fn overlay(user_dir: &Path, lang: &str, kind: &str) -> String {
     out
 }
 
+/// A language's query sources; an empty tests or docs query means none.
+struct QueryTexts<'a> {
+    tags: &'a str,
+    locals: &'a str,
+    tests: &'a str,
+    docs: &'a str,
+}
+
 fn build_language(
     name: &str,
     grammar: Grammar,
-    tags: &str,
-    locals: &str,
-    tests: &str,
+    queries: QueryTexts,
     extensions: Vec<String>,
     origin: Origin,
 ) -> anyhow::Result<Language> {
+    let QueryTexts {
+        tags,
+        locals,
+        tests,
+        docs,
+    } = queries;
     let tags_config = TagsConfiguration::new(grammar.clone(), tags, locals)
         .map_err(|e| anyhow::anyhow!("tags query: {e}"))?;
     let tests_text = tests.to_string();
@@ -671,14 +717,19 @@ fn build_language(
     } else {
         Some(Query::new(&grammar, tests).map_err(|e| anyhow::anyhow!("tests query: {e}"))?)
     };
-    let query_hash = blake3::hash(format!("{name}\0{tags}\0{locals}\0{tests_text}").as_bytes())
-        .to_hex()
-        .to_string();
+    let docs_query = (!docs.trim().is_empty())
+        .then(|| DocsQuery::new(&grammar, docs).map_err(|e| anyhow::anyhow!("docs query: {e}")))
+        .transpose()?;
+    let query_hash =
+        blake3::hash(format!("{name}\0{tags}\0{locals}\0{tests_text}\0{docs}").as_bytes())
+            .to_hex()
+            .to_string();
     Ok(Language {
         name: name.to_string(),
         grammar,
         tags: tags_config,
         tests,
+        docs: docs_query,
         extensions,
         origin,
         query_hash,

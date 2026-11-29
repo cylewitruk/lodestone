@@ -72,7 +72,10 @@ cargo install --locked lodestone-cli --features fastembed
   `vendor/tree-sitter-clarity/`.
 - **Adding a language needs no code:** clone a grammar into one of tree-sitter's
   `parser-directories`; its `queries/tags.scm` is used.
-- **Extra queries** (`tags.scm`, `tests.scm`) go in `~/.lodestone/queries/<language>/`.
+- **Extra queries** (`tags.scm`, `tests.scm`, `docs.scm`) go in
+  `~/.lodestone/queries/<language>/`. `docs.scm` captures file- or module-level doc comments as
+  `@doc` and prose definitions as `@prose`; `#strip!` and `#select-adjacent!` work as in tags
+  queries.
 - **`.h` headers** are C unless they use C++-only syntax (a class, template, namespace, access
   specifier, `std::`, or a header such as `<string>`). Mapping `h` under `[languages] extensions`
   turns this off.

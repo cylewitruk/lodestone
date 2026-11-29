@@ -189,8 +189,12 @@ filtered out unless asked for, no doc vectors, filters applied inside both index
 ## Chunking
 
 **Current:** one item per definition from each grammar's `tags.scm` (plus lodestone's
-overlays); text is a header line, the doc comment and the source, truncated (not split) at
-`chunk_tokens = 200`. Files with no grammar or no definitions are chunked as prose.
+overlays); text is a header line, the doc comment and the source, truncated at
+`chunk_tokens = 200`. Long doc comments (over half the budget) and file- or module-level docs
+(`docs.scm`: Rust `//!`, Python module docstrings, Go package comments, JS/TS `@fileoverview`)
+are also split into paragraph-aligned passage items carrying their owner's identity; a long
+doc's definition embeds only its first paragraph. Search groups each list by owner before
+fusion. Files with no grammar or no definitions are windowed as prose.
 
 | Top 8, no reranker / reranker | 128 | **200** | 350 | 500 |
 | ---- | ---- | ---- | ---- | ---- |
@@ -203,6 +207,22 @@ Only CodeRankEmbed gains significantly (+0.044 at 350), and larger chunks cost i
 jina-code-v2 on the hard set, where H2 (behaviour past the embedded text) is its weakest
 criterion.
 
+- **Doc passages** (jina-code-v2, no reranker, clean indexes; base `0642b58`):
+
+  | rank@1 / @5 / @24 | base | passages | passages + Markdown sections |
+  | ---- | ---- | ---- | ---- |
+  | docs-stacks (8) | 0 / 0 / 0 | 0.250 / 0.500 / 0.875 | 0.125 / 0.500 / 0.875 |
+  | docs-tantivy (5) | 0 / 0 / 0.200 | 0.200 / 0.800 / 1.000 | 0.200 / 0.800 / 1.000 |
+  | stacks (64) | 0.438 / 0.703 / 0.812 | 0.453 / 0.703 / 0.812 | 0.453 / 0.703 / 0.812 |
+  | hard-stacks (32) | 0.312 / 0.562 / 0.688 | 0.312 / 0.531 / 0.688 | 0.312 / 0.531 / 0.688 |
+  | tantivy (39) | 0.359 / 0.590 / 0.744 | 0.385 / 0.615 / 0.769 | 0.385 / 0.590 / 0.769 |
+  | hard-tantivy (32) | 0.438 / 0.656 / 0.875 | 0.438 / 0.656 / 0.875 | 0.344 / 0.625 / 0.875 |
+
+  +4.5–4.7% items, p50 latency +1–1.5 ms. A definition's doc is trimmed to the comment block
+  attached to it (tags take every comment above, a license header after a blank line included). Windowing Markdown sections (`@prose`) cost
+  hard-tantivy three rank-1 answers to CHANGELOG and guide sections, so none ship; an overlay can
+  still mark prose. A full re-chunk applied in place (tombstoned HNSW nodes) collapsed one
+  stacks question from rank 1 to outside the top 50 until the index was rebuilt.
 - **Lexical tokenizer** splits `snake_case` and `CamelCase` and keeps the whole identifier:
   identifier-query top-1 0.833 against 0.667 for tantivy's default.
 - **Overlays are prepended:** tree-sitter-tags keeps the lowest pattern index per name node, so

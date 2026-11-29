@@ -2,7 +2,9 @@
 //! `rel_path:line:col  lines start-end  signature  — first doc line`, signature ≤ 120 chars,
 //! doc ≤ 100. `line:col` is the name's position in compiler style (for editors and language
 //! servers); `start-end` is the definition's inclusive line range, preceding doc comments
-//! excluded. All numbers are 1-based; columns count characters.
+//! excluded. A hit that matched through one of the definition's passages (a window of a long
+//! doc or prose section) ends `— passage start-end: first passage line` instead. All numbers
+//! are 1-based; columns count characters.
 
 use std::path::Path;
 
@@ -75,20 +77,25 @@ pub fn location(item: &Item) -> String {
 pub fn line(item: &Item) -> String {
     let location = location(item);
     let sig = clip(&display_signature(item), SIG_MAX);
+    if let Some((start, end)) = item.passage() {
+        let excerpt = clip(item.excerpt(), DOC_MAX);
+        return format!("{location}  {sig}  — passage {start}-{end}: {excerpt}");
+    }
     match item.doc_first_line() {
         "" => format!("{location}  {sig}"),
         doc => format!("{location}  {sig}  — {}", clip(doc, DOC_MAX)),
     }
 }
 
-/// The first `n` source lines of the item, read from the worktree.
+/// The first `n` source lines of the item (of its passage, for one), read from the worktree.
 pub fn body(root: &Path, item: &Item, n: usize) -> String {
     let Ok(text) = std::fs::read_to_string(root.join(&item.rel_path)) else {
         return String::new();
     };
+    let (start, end) = item.passage().unwrap_or((item.line_start, item.line_end));
     text.lines()
-        .skip(item.line_start.saturating_sub(1) as usize)
-        .take(n.min((item.line_end + 1).saturating_sub(item.line_start) as usize))
+        .skip(start.saturating_sub(1) as usize)
+        .take(n.min((end + 1).saturating_sub(start) as usize))
         .collect::<Vec<_>>()
         .join("\n")
 }
@@ -113,6 +120,7 @@ mod tests {
             is_test: false,
             tagged: true,
             text: String::new(),
+            ..Item::default()
         }
     }
 
@@ -154,5 +162,19 @@ mod tests {
             ..i
         };
         assert!(line(&legacy).starts_with("stacks-common/src/util/retry.rs:19  lines 19-30  "));
+    }
+
+    #[test]
+    fn passage_lines_show_the_owner_and_the_passage() {
+        let p = Item {
+            text: "path mod tests\n\nthe protocol mandates at most 256\nmore".into(),
+            passage_start: 77,
+            passage_end: 80,
+            ..item("tests", "tests", "pub mod tests;", "")
+        };
+        assert_eq!(
+            line(&p),
+            "stacks-common/src/util/retry.rs:19:8  lines 19-30  pub mod tests;  — passage 77-80: the protocol mandates at most 256"
+        );
     }
 }

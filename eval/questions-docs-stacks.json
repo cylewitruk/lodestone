@@ -1,0 +1,10 @@
+[
+  {"id": "d01", "kind": "doc", "question": "Why does the Nakamoto block downloader finish one reward cycle's tenures before fetching the next cycle's?", "answers": [{"path": "stackslib/src/net/download/nakamoto/mod.rs", "symbol": "nakamoto"}]},
+  {"id": "d02", "kind": "doc", "question": "How does the Nakamoto downloader avoid unnecessary disk I/O on each pass?", "answers": [{"path": "stackslib/src/net/download/nakamoto/mod.rs", "symbol": "nakamoto"}]},
+  {"id": "d03", "kind": "doc", "question": "What is the difference between a confirmed and an unconfirmed tenure when downloading blocks?", "answers": [{"path": "stackslib/src/net/download/nakamoto/mod.rs", "symbol": "nakamoto"}]},
+  {"id": "d04", "kind": "doc", "question": "What serves as a tenure's ID and why is it globally unique?", "answers": [{"path": "stackslib/src/chainstate/nakamoto/tenure.rs", "symbol": "tenure"}]},
+  {"id": "d05", "kind": "doc", "question": "What are the two kinds of tenure change, one caused by a winning sortition and one by Stackers?", "answers": [{"path": "stackslib/src/chainstate/nakamoto/tenure.rs", "symbol": "tenure"}]},
+  {"id": "d06", "kind": "doc", "question": "Which three consensus hashes does a tenure change point to?", "answers": [{"path": "stackslib/src/chainstate/nakamoto/tenure.rs", "symbol": "tenure"}]},
+  {"id": "d07", "kind": "doc", "question": "How many StackerDBs is a node allowed to replicate according to the protocol?", "answers": [{"path": "stackslib/src/net/stackerdb/mod.rs", "symbol": "tests"}]},
+  {"id": "d08", "kind": "doc", "question": "How does a node learn which StackerDBs its neighbors replicate during the handshake?", "answers": [{"path": "stackslib/src/net/stackerdb/mod.rs", "symbol": "tests"}]}
+]
