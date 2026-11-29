@@ -43,6 +43,9 @@ One daemon per user keeps the model loaded and serves every registered repositor
   worktree waits up to 30 s for its first index.
 - **Chunking changes:** a full scan re-chunks only files whose chunking changed (a language's
   queries, `[languages]`, or `chunk_tokens`). Unchanged text reuses cached embeddings.
+- **Concurrent indexing:** at most `max_concurrent_indexing` (default 2) full passes (catch-up,
+  rescans, rebuilds) run at once across worktrees; the rest queue. Passes over changed files do
+  not wait.
 
 ## Ignored files
 

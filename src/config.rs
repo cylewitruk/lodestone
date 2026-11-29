@@ -245,6 +245,9 @@ pub struct Config {
     /// An auto-started daemon (`lode serve --on-demand`) exits this long after its last agent
     /// session ends; 0 keeps it running.
     pub idle_timeout_secs: u64,
+    /// Full indexing passes (catch-up, rescans, rebuilds) the daemon runs at once across
+    /// worktrees; passes for changed files are not limited. At least 1.
+    pub max_concurrent_indexing: usize,
     pub model: String,
     pub backend: Backend,
     pub batch_size: usize,
@@ -290,6 +293,7 @@ impl Default for Config {
             port: None,
             socket: None,
             idle_timeout_secs: 1800,
+            max_concurrent_indexing: 2,
             model: model.into(),
             backend,
             batch_size: 64,

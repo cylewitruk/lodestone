@@ -4,6 +4,7 @@
 pub mod items;
 pub mod lexical;
 pub mod manifest;
+mod permits;
 pub mod vectors;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -30,6 +31,7 @@ use crate::graph::ProjectGraph;
 pub use items::{ItemRow, ItemStore};
 pub use lexical::{Lexical, TokenizerKind};
 pub use manifest::{FileEntry, Manifest};
+pub use permits::Permits;
 pub use vectors::VectorIndex;
 
 /// Files larger than this are assumed generated and skipped.
@@ -165,6 +167,8 @@ pub struct IndexContext {
     pub embedder: Arc<dyn Embedder>,
     pub cache: Arc<EmbeddingCache>,
     pub config: Config,
+    /// Permits for full passes, shared by every worktree (see `max_concurrent_indexing`).
+    pub full_passes: Arc<Permits>,
 }
 
 /// Immutable searchable state. A write builds the next one and swaps it in.
@@ -972,6 +976,15 @@ impl WorktreeIndex {
             _ => None,
         };
         let paths = scope.as_deref();
+        // A full pass, as requested or as resumed, waits for one of the shared permits, holding
+        // the writer: unregistering stops the wait.
+        let _full_pass = if paths.is_none() {
+            let permit = ctx.full_passes.take_unless(|| self.is_retired());
+            self.ensure_not_retired()?;
+            permit
+        } else {
+            None
+        };
         let registry = ctx.chunker.registry().clone();
         let accepts = |p: &Path| registry.accepts(p);
         let mut walked = match paths {
