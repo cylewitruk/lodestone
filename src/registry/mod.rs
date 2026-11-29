@@ -11,7 +11,7 @@ use anyhow::{Context, bail};
 use serde::{Deserialize, Serialize};
 
 use crate::api::types::{
-    ExtensionCount, RepoFailure, RepoInfo, SearchRequest, SearchResponse, SearchResult,
+    ExtensionCount, Passage, RepoFailure, RepoInfo, SearchRequest, SearchResponse, SearchResult,
     StatusOverview, StatusReport,
 };
 use crate::cache::EmbeddingCache;
@@ -957,6 +957,11 @@ impl Engine {
                     similarity: h.similarity,
                     text: format::line(it),
                     body: req.with_body.map(|n| format::body(&w.root, it, n)),
+                    passage: it.passage().map(|(line, line_end)| Passage {
+                        line,
+                        line_end,
+                        excerpt: it.excerpt().to_string(),
+                    }),
                 }
             })
             .collect();

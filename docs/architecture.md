@@ -50,7 +50,7 @@ Everything lives under `~/.lodestone/` (`LODESTONE_HOME`):
 | `registry.json`, `registry.lock` | registered worktrees; the lock serializes updates across processes |
 | `cache.sqlite` | embeddings keyed by `blake3(model id ‖ chunk text)` |
 | `models/` | downloaded model weights |
-| `queries/<language>/` | user query overlays (`tags.scm`, `tests.scm`) |
+| `queries/<language>/` | user query overlays (`tags.scm`, `tests.scm`, `docs.scm`) |
 | `worktrees/<id>/` | one index per worktree (below) |
 | `worktrees/<id>.lock` | its writer lock: one process indexes it at a time; held while it is deleted, and kept after |
 | `daemon.sock`, `daemon.log` | the daemon's socket and, when auto-started, its log |
@@ -79,8 +79,11 @@ file either fully indexed or re-indexed on the next scan.
    [daemon](daemon.md#ignored-files)).
 2. For each file whose size, mtime or hash changed, chunk it: one item per definition from the
    grammar's `tags.scm` (with lodestone's overlays in `queries/`), each item's text being a
-   header line, its doc comment and its source, cut at `chunk_tokens`. Files with no grammar or
-   no definitions become prose chunks.
+   header line, its doc comment and its source, cut at `chunk_tokens`. Text past that budget is
+   split instead of dropped: long doc comments, file- and module-level docs (a language's
+   `docs.scm`) and prose definitions (marked `@prose` in a `docs.scm` overlay; none ship) become passage items, windows aligned
+   to paragraphs, each carrying its owner's path, kind, name and lines. Files with no grammar or
+   no definitions become prose chunks, windowed the same way.
 3. Look each chunk up in the cache; embed the misses in batches and store them.
 4. Replace the file's items, vectors and lexical entries, then its manifest entry.
 5. Publish the new snapshot.
@@ -94,8 +97,11 @@ Embed the query, then over one snapshot:
 
 1. kNN over item vectors (and doc vectors when enabled), filtered inside the index.
 2. BM25 over the lexical index, filtered the same way (off by default: `lexical_weight = 0`).
-3. Reciprocal rank fusion, then one row per item.
-4. Optional cross-encoder rerank of the top candidates (off by default).
-5. Top 24, formatted one line per item (`search/format.rs`).
+3. Each list keeps only an owner's best item (the definition or one of its passages), so ranks
+   count owners; a list fetches more while it has fewer owners than candidates.
+4. Reciprocal rank fusion per owner, summed across lists; the row is the owner's item with the
+   largest single contribution, so a passage hit shows the definition plus the passage's lines.
+5. Optional cross-encoder rerank of the top candidates (off by default), scoring each row's text.
+6. Top 24, formatted one line per item (`search/format.rs`).
 
 The defaults, and why, are in the [decision log](decision-log.md).

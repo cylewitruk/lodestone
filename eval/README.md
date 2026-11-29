@@ -12,6 +12,7 @@ any of them.
 | `questions-tantivy.json` | 44 questions against tantivy 0.27.0: 5 easy, 34 mismatch, 5 negative |
 | `questions-librechat.json` | 40 questions against LibreChat `0e719592` (TypeScript/JavaScript): 6 easy, 28 mismatch, 6 negative |
 | `questions-hard-*.json` | 96 harder questions, 32 per repository (below) |
+| `questions-docs-{stacks,tantivy}.json` | 13 questions answered only by prose in module docs (`//!`) or deep in long doc comments: 8 stacks-core, 5 tantivy. The answer is the doc's owner (the module, or the item a long doc is on); stacks-core's d07–d08 are on a `#[cfg(test)]` module, so run with `--include-tests` |
 | `variants/` | query rewrites per style, and `build.py`, which builds per-style question files |
 | `compare.py` | pooled comparison of `lode bench --json` reports, paired against a baseline |
 | `tasks.json` | 18 stacks-core write tasks; `accept` is a regex the reply's code must match to count as reuse. Used by `situations/` |

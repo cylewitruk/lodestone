@@ -22,11 +22,13 @@ pub struct ItemStore {
     conn: Connection,
 }
 
-const COLUMNS: &str = "id, rel_path, language, kind, name, qualified_name, line_start, line_end, signature, doc, unit, is_test, chunk_key, tagged, text, name_line, name_column";
+const COLUMNS: &str = "id, rel_path, language, kind, name, qualified_name, line_start, line_end, signature, doc, unit, is_test, chunk_key, tagged, text, name_line, name_column, passage_start, passage_end";
 /// Columns added after the first schema, with their definitions (added in place on open).
-const ADDED_COLUMNS: [(&str, &str); 2] = [
+const ADDED_COLUMNS: [(&str, &str); 4] = [
     ("name_line", "INTEGER NOT NULL DEFAULT 0"),
     ("name_column", "INTEGER NOT NULL DEFAULT 0"),
+    ("passage_start", "INTEGER NOT NULL DEFAULT 0"),
+    ("passage_end", "INTEGER NOT NULL DEFAULT 0"),
 ];
 
 impl ItemStore {
@@ -76,6 +78,8 @@ impl ItemStore {
                         text: r.get(14)?,
                         name_line: r.get(15)?,
                         name_column: r.get(16)?,
+                        passage_start: r.get(17)?,
+                        passage_end: r.get(18)?,
                     },
                     unit: r.get(10)?,
                     chunk_key: key.try_into().unwrap_or([0; 32]),
@@ -126,7 +130,7 @@ impl ItemStore {
                 del.execute([p])?;
             }
             let mut ins = tx.prepare_cached(&format!(
-                "INSERT INTO items ({COLUMNS}) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17)"
+                "INSERT INTO items ({COLUMNS}) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19)"
             ))?;
             for row in rows {
                 let i = &row.item;
@@ -147,7 +151,9 @@ impl ItemStore {
                     i.tagged,
                     i.text,
                     i.name_line,
-                    i.name_column
+                    i.name_column,
+                    i.passage_start,
+                    i.passage_end
                 ])?;
             }
         }
@@ -219,6 +225,7 @@ mod tests {
         let store = ItemStore::open(&path).unwrap();
         let rows = store.load_all().unwrap();
         assert_eq!((rows[0].item.name_line, rows[0].item.name_column), (0, 0));
+        assert_eq!(rows[0].item.passage(), None);
         // Re-opening a migrated store is a no-op.
         drop(store);
         assert_eq!(ItemStore::open(&path).unwrap().load_all().unwrap().len(), 1);

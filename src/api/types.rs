@@ -105,6 +105,19 @@ pub struct SearchResult {
     pub text: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub body: Option<String>,
+    /// The definition's passage that matched, when the hit came through one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub passage: Option<Passage>,
+}
+
+/// A window of a long doc or prose section, within its definition's result.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+pub struct Passage {
+    /// First and last line (1-based, inclusive).
+    pub line: u32,
+    pub line_end: u32,
+    /// The passage's first line.
+    pub excerpt: String,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]

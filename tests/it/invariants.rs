@@ -1435,6 +1435,7 @@ fn crash_between_commits(dir: &Path, rel_path: &str, name: &str) {
             is_test: false,
             tagged: true,
             text: format!("fn {name}() {{}}"),
+            ..Item::default()
         },
         unit: None,
         chunk_key: [0; 32],
@@ -2665,4 +2666,53 @@ fn a_load_waits_for_a_removal_in_another_process() {
         "{err:#}"
     );
     assert!(!dir.exists());
+}
+
+/// Long docs and file docs are searchable past the chunk budget: each owner comes back once,
+/// as its best-ranked passage, located at the passage's lines.
+#[test]
+fn passages_are_found_and_grouped_with_their_owner() {
+    let root = tempdir();
+    let mut doc = String::from("/// Replication overview.\n///\n");
+    for i in 0..60 {
+        doc.push_str(&format!(
+            "/// Replication detail {i} about how nodes sync data.\n"
+        ));
+    }
+    doc.push_str("/// A node replicates at most 256 quokkaxyl sets.\n");
+    write(
+        &root,
+        "net/stackerdb/mod.rs",
+        &format!("{doc}pub mod config;\n\npub fn replication_helper() {{}}\n"),
+    );
+    write(
+        &root,
+        "net/download/mod.rs",
+        "//! Download state machine for zebrafinch blocks.\n\npub fn a() {}\npub fn b() {}\n",
+    );
+    let data = tempdir();
+    let e = keyword_engine(&data);
+    let w = e.register(&root).unwrap();
+    e.index_blocking(&w, IndexOptions::default()).unwrap();
+
+    let deep = search(&e, &root, "quokkaxyl");
+    let top = &deep.results[0];
+    assert_eq!((top.name.as_str(), top.line), ("config", 64), "{deep:#?}");
+    let p = top.passage.as_ref().expect("matched through a passage");
+    assert!(p.line <= 63 && p.line_end == 63, "{p:?}");
+    assert!(
+        top.text.contains(&format!("— passage {}-63: ", p.line)),
+        "{}",
+        top.text
+    );
+
+    let wide = search(&e, &root, "replication");
+    let config_hits = wide.results.iter().filter(|r| r.name == "config").count();
+    assert_eq!(config_hits, 1, "one result per owner: {wide:#?}");
+    assert!(wide.results.iter().any(|r| r.name == "replication_helper"));
+
+    let file = search(&e, &root, "zebrafinch");
+    assert_eq!(file.results[0].kind, "module");
+    assert_eq!(file.results[0].name, "download");
+    assert_eq!(file.results[0].passage.as_ref().map(|p| p.line), Some(1));
 }

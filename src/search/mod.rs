@@ -1,5 +1,6 @@
-//! Hybrid search over one snapshot: filtered kNN (code and doc vectors) + filtered BM25 →
-//! reciprocal rank fusion → one row per item → optional rerank → top-k. Never touches index state.
+//! Hybrid search over one snapshot: filtered kNN (code and doc vectors) + filtered BM25, each
+//! list grouped by owner (an item and its passages) → reciprocal rank fusion → one row per
+//! owner, its best-ranked item → optional rerank → top-k. Never touches index state.
 
 pub mod format;
 pub mod rerank;
@@ -11,6 +12,7 @@ use anyhow::Context;
 use globset::{GlobBuilder, GlobSet, GlobSetBuilder};
 use serde::{Deserialize, Serialize};
 
+use crate::chunk::Item;
 use crate::config::SearchConfig;
 use crate::index::{ItemRow, Lexical, Snapshot};
 
@@ -114,8 +116,48 @@ fn globs(patterns: &[&str]) -> anyhow::Result<GlobSet> {
     Ok(set.build()?)
 }
 
+/// What an item belongs to: passages carry their owner's path, first line and name, so an
+/// owner and its passages share a key (as do identical definitions indexed twice).
+type OwnerKey<'a> = (&'a str, u32, &'a str);
+
+fn owner_key(it: &Item) -> OwnerKey<'_> {
+    (&it.rel_path, it.line_start, &it.name)
+}
+
+/// `hits` with only each owner's first (best) hit, so ranks count owners.
+fn by_owner(hits: Vec<(u64, f32)>, items: &HashMap<u64, Arc<ItemRow>>) -> Vec<(u64, f32)> {
+    let mut seen = std::collections::HashSet::new();
+    hits.into_iter()
+        .filter(|(id, _)| {
+            items
+                .get(id)
+                .is_none_or(|r| seen.insert(owner_key(&r.item)))
+        })
+        .collect()
+}
+
+/// [`by_owner`] of `fetch(n)`, fetching up to four times `k` hits while fewer than `k` owners
+/// come back from a list that may hold more.
+fn owners(
+    k: usize,
+    items: &HashMap<u64, Arc<ItemRow>>,
+    mut fetch: impl FnMut(usize) -> anyhow::Result<Vec<(u64, f32)>>,
+) -> anyhow::Result<Vec<(u64, f32)>> {
+    let mut n = k;
+    loop {
+        let hits = fetch(n)?;
+        let full = hits.len() >= n;
+        let grouped = by_owner(hits, items);
+        if grouped.len() >= k || !full || n >= 4 * k {
+            return Ok(grouped);
+        }
+        n *= 2;
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Hit {
+    /// The owner's best-ranked item: the owner itself or one of its passages.
     pub row: Arc<ItemRow>,
     /// Fused score (higher is better; not comparable across queries).
     pub score: f32,
@@ -188,7 +230,9 @@ pub fn search(snap: &Snapshot, lexical: &Lexical, p: &SearchParams) -> anyhow::R
     let k = p.config.candidates.max(p.top_k);
     let vector_hits: Vec<(u64, f32)> = match p.query_vector {
         Some(q) if p.config.vector_weight <= 0.0 && snap.vectors.dim() == q.len() => Vec::new(),
-        Some(q) if snap.vectors.dim() == q.len() => snap.vectors.search(q, k, admits)?,
+        Some(q) if snap.vectors.dim() == q.len() => {
+            owners(k, &snap.items, |n| snap.vectors.search(q, n, admits))?
+        }
         Some(_) => {
             notes.push("query vector dimension does not match index; lexical only".into());
             Vec::new()
@@ -197,7 +241,7 @@ pub fn search(snap: &Snapshot, lexical: &Lexical, p: &SearchParams) -> anyhow::R
     };
     let doc_hits: Vec<(u64, f32)> = match p.query_vector {
         Some(q) if p.config.doc_weight > 0.0 && snap.doc_vectors.dim() == q.len() => {
-            snap.doc_vectors.search(q, k, admits)?
+            owners(k, &snap.items, |n| snap.doc_vectors.search(q, n, admits))?
         }
         _ => Vec::new(),
     };
@@ -207,7 +251,9 @@ pub fn search(snap: &Snapshot, lexical: &Lexical, p: &SearchParams) -> anyhow::R
         .iter()
         .filter(|v| v.len() == snap.vectors.dim())
     {
-        sentence_hits.push(snap.vectors.search(v, k, admits)?);
+        sentence_hits.push(owners(k, &snap.items, |n| {
+            snap.vectors.search(v, n, admits)
+        })?);
     }
     let idents = identifier_tokens(p.query);
     let lex_weight = if idents.is_empty() {
@@ -221,50 +267,68 @@ pub fn search(snap: &Snapshot, lexical: &Lexical, p: &SearchParams) -> anyhow::R
         // Not in step with the items (see `Snapshot::lexical_current`).
         (Vec::new(), lex_weight)
     } else if lex_weight > 0.0 {
-        let admit = admit.clone();
-        let hits = lexical.search(&snap.searcher, p.query, k, move |id| admit.admits(id))?;
+        let hits = owners(k, &snap.items, |n| {
+            let admit = admit.clone();
+            lexical.search(&snap.searcher, p.query, n, move |id| admit.admits(id))
+        })?;
         (hits, lex_weight)
     } else if snap.vectors.len() < snap.items.len() {
-        let (admit, vectors) = (admit.clone(), snap.vectors.clone());
-        let hits = lexical.search(&snap.searcher, p.query, k, move |id| {
-            admit.admits(id) && !vectors.contains(id)
+        let hits = owners(k, &snap.items, |n| {
+            let (admit, vectors) = (admit.clone(), snap.vectors.clone());
+            lexical.search(&snap.searcher, p.query, n, move |id| {
+                admit.admits(id) && !vectors.contains(id)
+            })
         })?;
         (hits, 1.0)
     } else {
         (Vec::new(), lex_weight)
     };
 
-    let mut fused: HashMap<u64, (f32, Option<f32>)> = HashMap::new();
-    for (hits, weight) in [
-        (&vector_hits, p.config.vector_weight),
-        (&doc_hits, p.config.doc_weight),
-    ] {
+    // Per owner: fused score, best similarity, and the item with the largest single
+    // contribution (the hit's row). Each list holds an owner once, so contributions add up
+    // across lists, never across an owner's passages.
+    let mut fused: HashMap<OwnerKey, Fused> = HashMap::new();
+    let lists = [
+        (&vector_hits, p.config.vector_weight, true),
+        (&doc_hits, p.config.doc_weight, true),
+        (&lexical_hits, lex_weight, false),
+    ]
+    .into_iter()
+    .chain(
+        sentence_hits
+            .iter()
+            .map(|h| (h, p.config.sentence_weight, false)),
+    );
+    for (hits, weight, similar) in lists {
         if weight <= 0.0 {
             continue;
         }
         for (rank, (id, sim)) in hits.iter().enumerate() {
-            let e = fused.entry(*id).or_insert((0.0, None));
-            e.0 += weight / (p.config.rrf_k + rank as f32 + 1.0);
-            e.1 = Some(e.1.map_or(*sim, |s: f32| s.max(*sim)));
+            let Some(row) = snap.items.get(id) else {
+                continue;
+            };
+            let contribution = weight / (p.config.rrf_k + rank as f32 + 1.0);
+            let e = fused.entry(owner_key(&row.item)).or_insert(Fused {
+                score: 0.0,
+                similarity: None,
+                best: (0.0, row),
+            });
+            e.score += contribution;
+            if similar {
+                e.similarity = Some(e.similarity.map_or(*sim, |s| s.max(*sim)));
+            }
+            if contribution > e.best.0 {
+                e.best = (contribution, row);
+            }
         }
-    }
-    for hits in &sentence_hits {
-        for (rank, (id, _)) in hits.iter().enumerate() {
-            fused.entry(*id).or_insert((0.0, None)).0 +=
-                p.config.sentence_weight / (p.config.rrf_k + rank as f32 + 1.0);
-        }
-    }
-    for (rank, (id, _)) in lexical_hits.iter().enumerate() {
-        fused.entry(*id).or_insert((0.0, None)).0 +=
-            lex_weight / (p.config.rrf_k + rank as f32 + 1.0);
     }
 
     let mut hits: Vec<Hit> = fused
-        .into_iter()
-        .filter_map(|(id, (score, similarity))| {
-            let row = snap.items.get(&id)?;
+        .into_values()
+        .map(|f| {
+            let row = f.best.1;
             let it = &row.item;
-            let mut score = score;
+            let mut score = f.score;
             if it.is_test {
                 score *= p.config.test_weight;
             }
@@ -275,11 +339,11 @@ pub fn search(snap: &Snapshot, lexical: &Lexical, p: &SearchParams) -> anyhow::R
             {
                 score += 10.0;
             }
-            Some(Hit {
+            Hit {
                 row: row.clone(),
                 score,
-                similarity,
-            })
+                similarity: f.similarity,
+            }
         })
         .collect();
     // Deterministic order: score, then path/line.
@@ -289,20 +353,18 @@ pub fn search(snap: &Snapshot, lexical: &Lexical, p: &SearchParams) -> anyhow::R
             .then_with(|| a.row.item.rel_path.cmp(&b.row.item.rel_path))
             .then_with(|| a.row.item.line_start.cmp(&b.row.item.line_start))
     });
-    // One row per item location (identical definitions indexed twice collapse).
-    let mut seen = std::collections::HashSet::new();
-    hits.retain(|h| {
-        seen.insert((
-            h.row.item.rel_path.clone(),
-            h.row.item.line_start,
-            h.row.item.name.clone(),
-        ))
-    });
     Ok(Outcome {
         hits,
         stale: !snap.stale.is_empty(),
         notes,
     })
+}
+
+/// One owner's fusion state.
+struct Fused<'a> {
+    score: f32,
+    similarity: Option<f32>,
+    best: (f32, &'a Arc<ItemRow>),
 }
 
 #[cfg(test)]
