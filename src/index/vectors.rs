@@ -9,7 +9,6 @@ use std::path::Path;
 use std::sync::{Condvar, Mutex, MutexGuard};
 
 use anyhow::anyhow;
-use rayon::prelude::*;
 use usearch::{Index, IndexOptions, MetricKind, ScalarKind};
 
 use crate::config::Precision;
@@ -145,12 +144,13 @@ impl VectorIndex {
         Ok(copy)
     }
 
-    /// Inserts in parallel (see [`Self::add`]) once every entry is checked.
+    /// Inserts sequentially: concurrent insertion left 0.3-5% of vectors unreturned by a search
+    /// for themselves, at every index size measured.
     pub fn add_many(&mut self, entries: &[(u64, &[f32])]) -> anyhow::Result<()> {
         if entries.is_empty() {
             return Ok(());
         }
-        let mut ids = HashSet::with_capacity(entries.len());
+        self.reserve(self.len() + entries.len())?;
         for (id, v) in entries {
             if v.len() != self.dim {
                 return Err(anyhow!("vector dim {} != {}", v.len(), self.dim));
@@ -159,40 +159,29 @@ impl VectorIndex {
             if !v.iter().all(|x| x.is_finite()) {
                 return Err(anyhow!("refusing non-finite vector for item {id}"));
             }
-            // Concurrent insertions of one key race past usearch's duplicate check.
-            if !ids.insert(*id) {
-                return Err(anyhow!("duplicate key {id}"));
-            }
+            self.index
+                .add(*id, v)
+                .map_err(|e| anyhow!("usearch add: {e}"))?;
         }
-        self.reserve(self.len() + entries.len())?;
-        entries.par_iter().try_for_each(|(id, v)| self.add(*id, v))
-    }
-
-    /// Inserts one vector holding one of the index's search slots: usearch gives an insertion
-    /// beyond the thread slots it reserved no context, observed to spin indefinitely.
-    fn add(&self, id: u64, v: &[f32]) -> anyhow::Result<()> {
-        let _slot = self.slots.take();
-        self.index
-            .add(id, v)
-            .map_err(|e| anyhow!("usearch add: {e}"))
+        Ok(())
     }
 
     /// A copy holding only the vectors of `ids` (those this index has): it drops keys that
-    /// usearch cannot list, in time proportional to `ids`, inserting in parallel.
+    /// usearch cannot list, in time proportional to `ids`, copying through one buffer.
     pub fn rebuilt(&self, ids: &HashSet<u64>) -> anyhow::Result<Self> {
         let copy = Self::new(self.dim, self.precision)?;
         copy.reserve(ids.len())?;
-        ids.par_iter()
-            .filter(|id| self.contains(**id))
-            .try_for_each_init(
-                || vec![0f32; self.dim],
-                |buf, &id| {
-                    self.index
-                        .get(id, buf)
-                        .map_err(|e| anyhow!("usearch get: {e}"))?;
-                    copy.add(id, buf)
-                },
-            )?;
+        let mut buf = vec![0f32; self.dim];
+        for &id in ids {
+            if self.contains(id) {
+                self.index
+                    .get(id, &mut buf)
+                    .map_err(|e| anyhow!("usearch get: {e}"))?;
+                copy.index
+                    .add(id, &buf)
+                    .map_err(|e| anyhow!("usearch add: {e}"))?;
+            }
+        }
         Ok(copy)
     }
 
@@ -278,35 +267,6 @@ mod tests {
         let mut v = VectorIndex::new(4, Precision::F32).unwrap();
         let x = [1.0, 0.0, 0.0, 0.0];
         assert!(v.add_many(&[(1, &x), (1, &x)]).is_err());
-    }
-
-    #[test]
-    fn more_concurrent_insertions_than_slots_all_land() {
-        let vecs: Vec<Vec<f32>> = (0..3000)
-            .map(|i| {
-                (0..8)
-                    .map(|j| ((i * 7 + j * 3) % 31) as f32 + 0.5)
-                    .collect()
-            })
-            .collect();
-        let entries: Vec<(u64, &[f32])> = vecs
-            .iter()
-            .enumerate()
-            .map(|(i, x)| (i as u64, x.as_slice()))
-            .collect();
-        let pool = rayon::ThreadPoolBuilder::new()
-            .num_threads(search_slots() * 4)
-            .build()
-            .unwrap();
-        let (v, kept) = pool.install(|| {
-            let mut v = VectorIndex::new(8, Precision::F32).unwrap();
-            v.add_many(&entries).unwrap();
-            let kept = v.rebuilt(&(0..3000).step_by(2).collect()).unwrap();
-            (v, kept)
-        });
-        assert_eq!(v.len(), 3000);
-        assert_eq!(kept.len(), 1500);
-        assert!((0..3000).all(|k| v.contains(k) && kept.contains(k) == (k % 2 == 0)));
     }
 
     #[test]

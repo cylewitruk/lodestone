@@ -63,8 +63,8 @@ pub struct Manifest {
     #[serde(default)]
     pub next_id: u64,
     /// Vectors removed from the vector index since it was last built from scratch. usearch keeps
-    /// removed nodes in its graph, degrading recall, so past a share of the live count the next
-    /// batch rebuilds the vector indexes instead (see `REBUILD_AFTER_REMOVED`).
+    /// removed nodes in its graph, degrading recall, so past a share of the live count the vector
+    /// indexes are rebuilt instead (see `REBUILD_AFTER_REMOVED`).
     #[serde(default, skip_serializing_if = "is_zero")]
     pub vectors_removed: u64,
 }
