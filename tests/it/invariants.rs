@@ -2533,7 +2533,8 @@ fn a_watch_ends_when_another_process_unregisters_its_worktree() {
     local
         .unregister(Some(&root.to_string_lossy()), None)
         .unwrap();
-    write(&root, "core/src/edited.rs", "pub fn edited() {}\n");
+    // Queued directly: file events can arrive late or not at all (e.g. in sandboxes).
+    watchers.spawn_index(&daemon, w.clone(), IndexOptions::default());
     while watchers.watched().contains(&root) {
         assert!(std::time::Instant::now() < deadline, "the watch to end");
         std::thread::sleep(std::time::Duration::from_millis(50));
