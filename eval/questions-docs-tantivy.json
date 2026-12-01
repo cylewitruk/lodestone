@@ -1,0 +1,7 @@
+[
+  {"id": "d01", "kind": "doc", "question": "How many collectors can be combined in a tuple, and what should I use when I need more?", "answers": [{"path": "src/collector/mod.rs", "symbol": "collector"}]},
+  {"id": "d02", "kind": "doc", "question": "Does the document store avoid decompressing the same block twice when consecutive documents are read?", "answers": [{"path": "src/store/mod.rs", "symbol": "store"}]},
+  {"id": "d03", "kind": "doc", "question": "Which built-in tokenizer leaves text unprocessed, for indexing uuids or urls?", "answers": [{"path": "src/tokenizer/mod.rs", "symbol": "tokenizer"}]},
+  {"id": "d04", "kind": "doc", "question": "Is the stemming English tokenizer slower than the default tokenizer, and why use it?", "answers": [{"path": "src/tokenizer/mod.rs", "symbol": "tokenizer"}]},
+  {"id": "d05", "kind": "doc", "question": "How are snippet sections containing the search terms stitched together?", "answers": [{"path": "src/snippet/mod.rs", "symbol": "snippet"}, {"path": "src/snippet/mod.rs", "symbol": "SnippetGenerator"}]}
+]

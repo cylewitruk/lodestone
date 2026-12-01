@@ -582,6 +582,87 @@ fn chunking_settings_change_rechunks() {
     assert_eq!(again.files_changed, 0);
 }
 
+/// Small edits update the vector indexes in place, counting the vectors they remove; a re-chunk
+/// that removes a large share of them builds both indexes anew instead, and ends with them built
+/// anew though it spans several batches, so no removed nodes remain in their graphs.
+#[test]
+fn a_full_rechunk_rebuilds_the_vector_indexes() {
+    let root = fixture();
+    write_helpers(&root, "Generated");
+    let data = tempdir();
+    let config = |module_chunks| {
+        let mut config = Config {
+            data_dir: Some(data.clone()),
+            doc_vectors: true,
+            module_chunks,
+            ..Config::default()
+        };
+        config.rerank.enabled = false;
+        config
+    };
+    let e = Engine::with_embedder(config(false), Arc::new(hash_embedder())).unwrap();
+    let w = e.register(&root).unwrap();
+    e.index_blocking(&w, IndexOptions::default()).unwrap();
+    assert_eq!(w.manifest().unwrap().vectors_removed, 0);
+    write(&root, "notes.txt", "Edited notes about the project.\n");
+    e.index_blocking(&w, IndexOptions::default()).unwrap();
+    assert_eq!(w.manifest().unwrap().vectors_removed, 1, "edited in place");
+    drop((e, w));
+
+    let e = Engine::with_embedder(config(true), Arc::new(hash_embedder())).unwrap();
+    let w = e.register(&root).unwrap();
+    let r = e.index_blocking(&w, IndexOptions::default()).unwrap();
+    assert!(r.files_changed > 1, "{r:?}");
+    assert_eq!(w.manifest().unwrap().vectors_removed, 0, "rebuilt");
+    let snap = w.snapshot();
+    assert_eq!(snap.vectors.len(), snap.items.len());
+    let documented = snap.items.values().filter(|r| r.item.doc_text().is_some());
+    assert_eq!(snap.doc_vectors.len(), documented.count());
+    assert!(!snap.doc_vectors.is_empty());
+    assert_eq!(
+        search(&e, &root, "retry_with_backoff").results[0].name,
+        "retry_with_backoff"
+    );
+}
+
+/// Writes 300 one-item files: three indexing batches, the last too small to rebuild the vector
+/// indexes on its own.
+fn write_helpers(root: &Path, doc: &str) {
+    for i in 0..300 {
+        write(
+            root,
+            &format!("core/src/gen/m{i}.rs"),
+            &format!("/// {doc} helper number {i}.\npub fn helper_{i}() {{}}\n"),
+        );
+    }
+}
+
+/// A pass whose rebuilt vector indexes cannot be saved keeps counting the removals they would
+/// have cleared.
+#[test]
+fn removals_stay_counted_until_rebuilt_vectors_are_saved() {
+    let root = fixture();
+    write_helpers(&root, "Generated");
+    let data = tempdir();
+    let e = Engine::with_embedder(
+        Config {
+            data_dir: Some(data.clone()),
+            ..Config::default()
+        },
+        Arc::new(hash_embedder()),
+    )
+    .unwrap();
+    let w = e.register(&root).unwrap();
+    e.index_blocking(&w, IndexOptions::default()).unwrap();
+    write_helpers(&root, "Edited");
+    // A directory where the checkpoint goes: saving it fails.
+    let vectors = w.dir.join("vectors.usearch");
+    fs::remove_file(&vectors).unwrap();
+    fs::create_dir(&vectors).unwrap();
+    assert!(e.index_blocking(&w, IndexOptions::default()).is_err());
+    assert!(w.manifest().unwrap().vectors_removed > 0);
+}
+
 /// A change to one extension's chunking (a user query overlay, a remapped extension) re-chunks
 /// only that extension's files on the next full index.
 #[test]
@@ -1354,6 +1435,7 @@ fn crash_between_commits(dir: &Path, rel_path: &str, name: &str) {
             is_test: false,
             tagged: true,
             text: format!("fn {name}() {{}}"),
+            ..Item::default()
         },
         unit: None,
         chunk_key: [0; 32],
@@ -2451,7 +2533,8 @@ fn a_watch_ends_when_another_process_unregisters_its_worktree() {
     local
         .unregister(Some(&root.to_string_lossy()), None)
         .unwrap();
-    write(&root, "core/src/edited.rs", "pub fn edited() {}\n");
+    // Queued directly: file events can arrive late or not at all (e.g. in sandboxes).
+    watchers.spawn_index(&daemon, w.clone(), IndexOptions::default());
     while watchers.watched().contains(&root) {
         assert!(std::time::Instant::now() < deadline, "the watch to end");
         std::thread::sleep(std::time::Duration::from_millis(50));
@@ -2584,4 +2667,250 @@ fn a_load_waits_for_a_removal_in_another_process() {
         "{err:#}"
     );
     assert!(!dir.exists());
+}
+
+/// Long docs and file docs are searchable past the chunk budget: each owner comes back once,
+/// as its best-ranked passage, located at the passage's lines.
+#[test]
+fn passages_are_found_and_grouped_with_their_owner() {
+    let root = tempdir();
+    let mut doc = String::from("/// Replication overview.\n///\n");
+    for i in 0..60 {
+        doc.push_str(&format!(
+            "/// Replication detail {i} about how nodes sync data.\n"
+        ));
+    }
+    doc.push_str("/// A node replicates at most 256 quokkaxyl sets.\n");
+    write(
+        &root,
+        "net/stackerdb/mod.rs",
+        &format!("{doc}pub mod config;\n\npub fn replication_helper() {{}}\n"),
+    );
+    write(
+        &root,
+        "net/download/mod.rs",
+        "//! Download state machine for zebrafinch blocks.\n\npub fn a() {}\npub fn b() {}\n",
+    );
+    let data = tempdir();
+    let e = keyword_engine(&data);
+    let w = e.register(&root).unwrap();
+    e.index_blocking(&w, IndexOptions::default()).unwrap();
+
+    let deep = search(&e, &root, "quokkaxyl");
+    let top = &deep.results[0];
+    assert_eq!((top.name.as_str(), top.line), ("config", 64), "{deep:#?}");
+    let p = top.passage.as_ref().expect("matched through a passage");
+    assert!(p.line <= 63 && p.line_end == 63, "{p:?}");
+    assert!(
+        top.text.contains(&format!("— passage {}-63: ", p.line)),
+        "{}",
+        top.text
+    );
+
+    let wide = search(&e, &root, "replication");
+    let config_hits = wide.results.iter().filter(|r| r.name == "config").count();
+    assert_eq!(config_hits, 1, "one result per owner: {wide:#?}");
+    assert!(wide.results.iter().any(|r| r.name == "replication_helper"));
+
+    let file = search(&e, &root, "zebrafinch");
+    assert_eq!(file.results[0].kind, "module");
+    assert_eq!(file.results[0].name, "download");
+    assert_eq!(file.results[0].passage.as_ref().map(|p| p.line), Some(1));
+}
+
+/// Counts document embed calls in flight at once, each held for `delay` and while `hold` is set.
+struct PeakEmbedder {
+    inner: HashEmbedder,
+    delay: std::time::Duration,
+    hold: AtomicBool,
+    in_flight: AtomicUsize,
+    peak: AtomicUsize,
+}
+
+impl Embedder for PeakEmbedder {
+    fn model_id(&self) -> &str {
+        self.inner.model_id()
+    }
+    fn dim(&self) -> usize {
+        self.inner.dim()
+    }
+    fn backend(&self) -> lodestone::config::Backend {
+        self.inner.backend()
+    }
+    fn embed(&self, texts: &[&str], kind: InputKind) -> anyhow::Result<Vec<Vec<f32>>> {
+        if kind == InputKind::Document {
+            let now = self.in_flight.fetch_add(1, Ordering::SeqCst) + 1;
+            self.peak.fetch_max(now, Ordering::SeqCst);
+            std::thread::sleep(self.delay);
+            while self.hold.load(Ordering::SeqCst) {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            self.in_flight.fetch_sub(1, Ordering::SeqCst);
+        }
+        self.inner.embed(texts, kind)
+    }
+}
+
+/// An engine allowing `max` concurrent full passes, and `n` registered worktrees whose texts no
+/// other has (so each pass embeds).
+fn concurrent_setup(max: usize, n: usize) -> (Engine, Arc<PeakEmbedder>, Vec<PathBuf>) {
+    let data = tempdir();
+    let mut config = Config {
+        data_dir: Some(data),
+        max_concurrent_indexing: max,
+        ..Config::default()
+    };
+    config.rerank.enabled = false;
+    let emb = Arc::new(PeakEmbedder {
+        inner: hash_embedder(),
+        delay: std::time::Duration::from_millis(300),
+        hold: AtomicBool::new(false),
+        in_flight: AtomicUsize::new(0),
+        peak: AtomicUsize::new(0),
+    });
+    let e = Engine::with_embedder(config, emb.clone()).unwrap();
+    let roots = (0..n)
+        .map(|r| {
+            let root = tempdir().join(format!("repo{r}"));
+            write(
+                &root,
+                "src/lib.rs",
+                &format!("pub fn only_in_repo_{r}() {{}}\n"),
+            );
+            e.register(&root).unwrap();
+            fs::canonicalize(root).unwrap()
+        })
+        .collect();
+    (e, emb, roots)
+}
+
+/// Runs a pass per `(worktree, options)` at once, through the daemon's async entry point.
+fn index_concurrently(e: &Engine, passes: Vec<(&PathBuf, IndexOptions)>) {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    rt.block_on(async {
+        let passes: Vec<_> = passes
+            .into_iter()
+            .map(|(root, opts)| {
+                let w = e.open_canonical(root).unwrap();
+                let ctx = Arc::new(e.index_context().unwrap());
+                tokio::spawn(async move { w.index(ctx, opts).await })
+            })
+            .collect();
+        for pass in passes {
+            pass.await.unwrap().unwrap();
+        }
+    });
+}
+
+fn scoped(force: bool) -> IndexOptions {
+    IndexOptions {
+        force,
+        paths: Some(vec!["src/lib.rs".into()]),
+    }
+}
+
+/// Full passes over several worktrees run at most `max_concurrent_indexing` at once.
+#[test]
+fn full_passes_run_at_most_max_concurrent_indexing_at_once() {
+    let (e, emb, roots) = concurrent_setup(2, 4);
+    index_concurrently(
+        &e,
+        roots.iter().map(|r| (r, IndexOptions::default())).collect(),
+    );
+    assert_eq!(emb.peak.load(Ordering::SeqCst), 2);
+}
+
+/// A pass over changed files does not wait for a full pass's permit.
+#[test]
+fn passes_for_changed_files_are_not_limited() {
+    let (e, emb, roots) = concurrent_setup(1, 2);
+    index_concurrently(
+        &e,
+        vec![
+            (&roots[0], IndexOptions::default()),
+            (&roots[1], scoped(false)),
+        ],
+    );
+    assert_eq!(emb.peak.load(Ordering::SeqCst), 2);
+}
+
+/// A pass asked for changed files that becomes a full one (here forced) waits for a permit.
+#[test]
+fn passes_that_become_full_are_limited() {
+    let (e, emb, roots) = concurrent_setup(1, 2);
+    index_concurrently(
+        &e,
+        vec![
+            (&roots[0], IndexOptions::default()),
+            (&roots[1], scoped(true)),
+        ],
+    );
+    assert_eq!(emb.peak.load(Ordering::SeqCst), 1);
+}
+
+/// A full pass whose caller stops waiting keeps its permit until the pass ends.
+#[test]
+fn an_abandoned_full_pass_keeps_its_permit() {
+    let (e, emb, roots) = concurrent_setup(1, 2);
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let first = e.open_canonical(&roots[0]).unwrap();
+    rt.block_on(async {
+        let ctx = Arc::new(e.index_context().unwrap());
+        let abandoned = {
+            let (w, ctx) = (first.clone(), ctx.clone());
+            tokio::spawn(async move { w.index(ctx, IndexOptions::default()).await })
+        };
+        while emb.in_flight.load(Ordering::SeqCst) == 0 {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        abandoned.abort();
+        let second = e.open_canonical(&roots[1]).unwrap();
+        second.index(ctx, IndexOptions::default()).await.unwrap();
+    });
+    while first.is_writing() {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert_eq!(emb.peak.load(Ordering::SeqCst), 1);
+}
+
+/// A full pass waiting for a permit stops when its worktree is unregistered, without waiting for
+/// the pass that holds the permit.
+#[test]
+fn unregistering_stops_a_full_pass_waiting_for_a_permit() {
+    let (e, emb, roots) = concurrent_setup(1, 2);
+    let e = Arc::new(e);
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let (running, queued) = (
+        e.open_canonical(&roots[0]).unwrap(),
+        e.open_canonical(&roots[1]).unwrap(),
+    );
+    emb.hold.store(true, Ordering::SeqCst);
+    let ctx = Arc::new(e.index_context().unwrap());
+    let first = rt.spawn({
+        let (w, ctx) = (running.clone(), ctx.clone());
+        async move { w.index(ctx, IndexOptions::default()).await }
+    });
+    while emb.in_flight.load(Ordering::SeqCst) == 0 {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let second = rt.spawn({
+        let w = queued.clone();
+        async move { w.index(ctx, IndexOptions::default()).await }
+    });
+    while !queued.is_writing() {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let (done, unregistered) = std::sync::mpsc::channel();
+    let root = roots[1].to_string_lossy().to_string();
+    std::thread::spawn({
+        let e = e.clone();
+        move || done.send(e.unregister(Some(&root), None).is_ok())
+    });
+    let removed = unregistered.recv_timeout(std::time::Duration::from_secs(10));
+    emb.hold.store(false, Ordering::SeqCst);
+    assert_eq!(removed, Ok(true), "unregistered while the other pass ran");
+    rt.block_on(async {
+        first.await.unwrap().unwrap();
+        assert!(second.await.unwrap().is_err());
+    });
 }

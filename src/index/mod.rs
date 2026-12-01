@@ -4,6 +4,7 @@
 pub mod items;
 pub mod lexical;
 pub mod manifest;
+mod permits;
 pub mod vectors;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -30,6 +31,7 @@ use crate::graph::ProjectGraph;
 pub use items::{ItemRow, ItemStore};
 pub use lexical::{Lexical, TokenizerKind};
 pub use manifest::{FileEntry, Manifest};
+pub use permits::Permits;
 pub use vectors::VectorIndex;
 
 /// Files larger than this are assumed generated and skipped.
@@ -38,6 +40,10 @@ const MAX_FILE_BYTES: u64 = 2 * 1024 * 1024;
 const FILES_PER_BATCH: usize = 128;
 /// Texts per embedding call (progress granularity).
 const EMBED_GROUP: usize = 512;
+/// Vectors removed since the vector indexes were last built, as a share of their live count, past
+/// which the next batch (or, in a pass that re-chunks everything, the pass's end) builds them anew
+/// (see [`Manifest::vectors_removed`]).
+const REBUILD_AFTER_REMOVED: f64 = 0.25;
 const VECTORS_FILE: &str = "vectors.usearch";
 const DOC_VECTORS_FILE: &str = "doc-vectors.usearch";
 /// Why an index with a failed pass's work left (see [`Manifest::retry_full`]) may be out of date.
@@ -161,6 +167,8 @@ pub struct IndexContext {
     pub embedder: Arc<dyn Embedder>,
     pub cache: Arc<EmbeddingCache>,
     pub config: Config,
+    /// Permits for full passes, shared by every worktree (see `max_concurrent_indexing`).
+    pub full_passes: Arc<Permits>,
 }
 
 /// Immutable searchable state. A write builds the next one and swaps it in.
@@ -241,6 +249,8 @@ struct WriterState {
     writer: IndexWriter,
     manifest: Manifest,
     next_id: u64,
+    /// Set by each pass: whether its batches leave rebuilding the vector indexes to its end.
+    defer_rebuild: bool,
 }
 
 pub struct WorktreeIndex {
@@ -828,6 +838,7 @@ impl WorktreeIndex {
                 writer,
                 manifest,
                 next_id,
+                defer_rebuild: false,
             });
         }
         let st = guard.as_mut().expect("writer state initialized");
@@ -965,6 +976,15 @@ impl WorktreeIndex {
             _ => None,
         };
         let paths = scope.as_deref();
+        // A full pass, as requested or as resumed, waits for one of the shared permits, holding
+        // the writer: unregistering stops the wait.
+        let _full_pass = if paths.is_none() {
+            let permit = ctx.full_passes.take_unless(|| self.is_retired());
+            self.ensure_not_retired()?;
+            permit
+        } else {
+            None
+        };
         let registry = ctx.chunker.registry().clone();
         let accepts = |p: &Path| registry.accepts(p);
         let mut walked = match paths {
@@ -993,6 +1013,7 @@ impl WorktreeIndex {
             vectors.save(&self.dir.join(VECTORS_FILE))?;
             doc_vectors.save(&self.dir.join(DOC_VECTORS_FILE))?;
             st.manifest.model_id = model_id.clone();
+            st.manifest.vectors_removed = 0;
             let snap = self.snapshot();
             self.publish_from(
                 &snap,
@@ -1037,6 +1058,8 @@ impl WorktreeIndex {
             .filter(|(ext, fp)| full && st.manifest.extensions.get(*ext) != Some(fp))
             .map(|(ext, _)| ext.clone())
             .collect();
+        // A pass that re-chunks everything rebuilds the vector indexes once, at its end.
+        st.defer_rebuild = rechunk_all || rebuild;
         let rechunk = |rel: &str| {
             rechunk_all
                 || extension_of(Path::new(rel)).is_some_and(|e| rechunk_extensions.contains(&e))
@@ -1121,9 +1144,11 @@ impl WorktreeIndex {
             };
         });
         let mut read_failed: Vec<String> = Vec::new();
+        // Whether a batch built the vector indexes anew (see `REBUILD_AFTER_REMOVED`).
+        let mut rebuilt_vectors = false;
 
         if !removed.is_empty() {
-            self.commit_or_record(st, &removed, Vec::new(), &[], &[], &graph)?;
+            rebuilt_vectors |= self.commit_or_record(st, &removed, Vec::new(), &[], &[], &graph)?;
             for p in &removed {
                 st.manifest.files.remove(p);
             }
@@ -1211,7 +1236,8 @@ impl WorktreeIndex {
                 .zip(self.embed_cached(ctx, &doc_entries, &mut report)?)
                 .collect();
             let paths: Vec<String> = chunked.iter().map(|c| c.0.clone()).collect();
-            self.commit_or_record(st, &paths, rows.clone(), &vectors, &doc_vectors, &graph)?;
+            rebuilt_vectors |=
+                self.commit_or_record(st, &paths, rows.clone(), &vectors, &doc_vectors, &graph)?;
             for (rel, size, mtime, hash, _) in chunked {
                 let ids = rows
                     .iter()
@@ -1240,10 +1266,29 @@ impl WorktreeIndex {
             });
         }
         let snap = self.snapshot();
+        // A pass that removed enough to rebuild the vector indexes (or deferred it) ends with
+        // them built anew, without the removals of its later batches.
+        let removed = st.manifest.vectors_removed;
+        let rebuild_vectors =
+            removed > 0 && (rebuilt_vectors || past_rebuild_share(removed, snap.vectors.len()));
+        let (vectors, doc_vectors) = if rebuild_vectors {
+            let ids: HashSet<u64> = snap.items.keys().copied().collect();
+            let (vectors, doc_vectors) = rayon::join(
+                || snap.vectors.rebuilt(&ids),
+                || snap.doc_vectors.rebuilt(&ids),
+            );
+            (Arc::new(vectors?), Arc::new(doc_vectors?))
+        } else {
+            (snap.vectors.clone(), snap.doc_vectors.clone())
+        };
         // The checkpoints go first: a rebuild is finished only once its vectors are on disk.
         if report.files_changed > 0 || report.files_removed > 0 || !snap.stale.is_empty() {
-            snap.vectors.save(&self.dir.join(VECTORS_FILE))?;
-            snap.doc_vectors.save(&self.dir.join(DOC_VECTORS_FILE))?;
+            vectors.save(&self.dir.join(VECTORS_FILE))?;
+            doc_vectors.save(&self.dir.join(DOC_VECTORS_FILE))?;
+        }
+        // Only once saved: a failed pass records the manifest, and these rebuilt indexes go.
+        if rebuild_vectors {
+            st.manifest.vectors_removed = 0;
         }
         if full {
             st.manifest.chunker = chunker_fp;
@@ -1285,8 +1330,8 @@ impl WorktreeIndex {
         self.publish_from(
             &snap,
             snap.items.clone(),
-            snap.vectors.clone(),
-            snap.doc_vectors.clone(),
+            vectors,
+            doc_vectors,
             snap.searcher.clone(),
             graph,
             st.manifest.files.len(),
@@ -1459,14 +1504,15 @@ impl WorktreeIndex {
         vectors: &[Vec<f32>],
         doc_vectors: &[(u64, Vec<f32>)],
         graph: &Arc<ProjectGraph>,
-    ) -> anyhow::Result<()> {
+    ) -> anyhow::Result<bool> {
         let journal = self.dir.join(BATCH_JOURNAL);
         fs::write(&journal, serde_json::to_vec(paths)?)?;
-        self.commit_batch(st, paths, rows, vectors, doc_vectors, graph)
+        let rebuilt = self
+            .commit_batch(st, paths, rows, vectors, doc_vectors, graph)
             .inspect_err(|_| st.manifest.retry_paths.extend(paths.iter().cloned()))?;
         match fs::remove_file(&journal) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
-            _ => Ok(()),
+            _ => Ok(rebuilt),
         }
     }
 
@@ -1487,8 +1533,10 @@ impl WorktreeIndex {
         Ok(())
     }
 
-    /// Replaces the items of `paths` with `rows` in every store, then publishes a snapshot.
-    /// Order: items.sqlite, lexical, vectors (in memory); the caller writes the manifest last.
+    /// Replaces the items of `paths` with `rows` in every store, then publishes a snapshot;
+    /// returns whether the vector indexes were built anew, which `st.defer_rebuild` leaves to the
+    /// end of the pass. Order: items.sqlite, lexical, vectors (in memory); the caller writes the
+    /// manifest last.
     fn commit_batch(
         &self,
         st: &mut WriterState,
@@ -1497,7 +1545,7 @@ impl WorktreeIndex {
         vectors: &[Vec<f32>],
         doc_vectors: &[(u64, Vec<f32>)],
         graph: &Arc<ProjectGraph>,
-    ) -> anyhow::Result<()> {
+    ) -> anyhow::Result<bool> {
         let snap = self.snapshot();
         // The items stored and the items published for `paths` differ after a batch that failed
         // between the two (stored, never published): both go.
@@ -1528,25 +1576,50 @@ impl WorktreeIndex {
             written
         })?;
         self.lexical.load().reload()?;
-        let mut vec_index = snap.vectors.duplicate()?;
-        vec_index.remove_many(&old_ids);
+        let mut items = (*snap.items).clone();
+        for id in &old_ids {
+            items.remove(id);
+        }
+        let removed = old_ids
+            .iter()
+            .filter(|id| snap.vectors.contains(**id))
+            .count();
+        let vectors_removed = st.manifest.vectors_removed + removed as u64;
+        let live = snap.vectors.len() - removed + rows.len();
+        // Removed nodes left in the graph cost recall: past a share of the live count, the indexes
+        // are built anew from the vectors kept.
+        let rebuild = !st.defer_rebuild && past_rebuild_share(vectors_removed, live);
+        let kept: HashSet<u64> = if rebuild {
+            items.keys().copied().collect()
+        } else {
+            HashSet::new()
+        };
+        let next = |index: &VectorIndex, entries: &[(u64, &[f32])]| {
+            let mut next = if rebuild {
+                index.rebuilt(&kept)?
+            } else {
+                let mut copy = index.duplicate()?;
+                copy.remove_many(&old_ids);
+                copy
+            };
+            next.add_many(entries)?;
+            anyhow::Ok(next)
+        };
         let entries: Vec<(u64, &[f32])> = rows
             .iter()
             .zip(vectors)
             .map(|(r, v)| (r.id, v.as_slice()))
             .collect();
-        vec_index.add_many(&entries)?;
-        let mut doc_index = snap.doc_vectors.duplicate()?;
-        doc_index.remove_many(&old_ids);
         let doc_entries: Vec<(u64, &[f32])> = doc_vectors
             .iter()
             .map(|(id, v)| (*id, v.as_slice()))
             .collect();
-        doc_index.add_many(&doc_entries)?;
-        let mut items = (*snap.items).clone();
-        for id in &old_ids {
-            items.remove(id);
-        }
+        let (vec_index, doc_index) = rayon::join(
+            || next(&snap.vectors, &entries),
+            || next(&snap.doc_vectors, &doc_entries),
+        );
+        let (vec_index, doc_index) = (vec_index?, doc_index?);
+        st.manifest.vectors_removed = if rebuild { 0 } else { vectors_removed };
         for r in rows {
             items.insert(r.id, Arc::new(r));
         }
@@ -1562,7 +1635,7 @@ impl WorktreeIndex {
             snap.updated_at,
             stale,
         );
-        Ok(())
+        Ok(rebuild)
     }
 
     /// Per-extension accounting for `status`: (tagged chunks, text chunks, skipped files).
@@ -1640,6 +1713,11 @@ fn unread_reason(unread: &[String]) -> Option<String> {
             paths.join(", ")
         )
     })
+}
+
+/// Whether `removed` vectors since the last rebuild exceed [`REBUILD_AFTER_REMOVED`] of `live`.
+fn past_rebuild_share(removed: u64, live: usize) -> bool {
+    removed as f64 > REBUILD_AFTER_REMOVED * live as f64
 }
 
 /// How many keys of `index` belong to no item in `ids`.

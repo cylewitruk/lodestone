@@ -7,6 +7,7 @@ directory.
 # socket = "/path/to/daemon.sock"  # default: <data dir>/daemon.sock
 # port = 4600               # also listen on 127.0.0.1:4600; off by default (Windows: always 4600)
 idle_timeout_secs = 1800    # on-demand daemon: exit this long after the last session; 0 = never
+max_concurrent_indexing = 2 # full indexing passes (catch-up, rescans) run at once across repositories
 model = "jina-code-v2"      # alias into [models]; see `lode models`
 # backend = "candle-cpu"    # candle-metal (macOS default) | candle-cpu (default elsewhere) | fastembed | remote
 batch_size = 64
@@ -75,7 +76,10 @@ cargo install --locked lodestone-cli --features fastembed
   `vendor/tree-sitter-clarity/`.
 - **Adding a language needs no code:** clone a grammar into one of tree-sitter's
   `parser-directories`; its `queries/tags.scm` is used.
-- **Extra queries** (`tags.scm`, `tests.scm`) go in `~/.lodestone/queries/<language>/`.
+- **Extra queries** (`tags.scm`, `tests.scm`, `docs.scm`) go in
+  `~/.lodestone/queries/<language>/`. `docs.scm` captures file- or module-level doc comments as
+  `@doc` and prose definitions as `@prose`; `#strip!` and `#select-adjacent!` work as in tags
+  queries.
 - **`.h` headers** are C unless they use C++-only syntax (a class, template, namespace, access
   specifier, `std::`, or a header such as `<string>`). Mapping `h` under `[languages] extensions`
   turns this off.

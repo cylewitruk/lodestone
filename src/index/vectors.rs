@@ -6,60 +6,24 @@
 
 use std::collections::HashSet;
 use std::path::Path;
-use std::sync::{Condvar, Mutex, MutexGuard};
 
 use anyhow::anyhow;
 use usearch::{Index, IndexOptions, MetricKind, ScalarKind};
 
+use super::Permits;
 use crate::config::Precision;
 
 pub struct VectorIndex {
     index: Index,
     dim: usize,
     precision: Precision,
-    slots: Slots,
+    /// The index's search slots.
+    slots: Permits,
 }
 
 /// Searches one index runs at once: one per core, usearch's own default.
 fn search_slots() -> usize {
     std::thread::available_parallelism().map_or(4, |n| n.get())
-}
-
-/// A counting semaphore over an index's search slots.
-struct Slots {
-    free: Mutex<usize>,
-    freed: Condvar,
-}
-
-impl Slots {
-    fn new(n: usize) -> Self {
-        Self {
-            free: Mutex::new(n),
-            freed: Condvar::new(),
-        }
-    }
-
-    fn lock(&self) -> MutexGuard<'_, usize> {
-        self.free.lock().unwrap_or_else(|e| e.into_inner())
-    }
-
-    fn take(&self) -> Slot<'_> {
-        let mut free = self.lock();
-        while *free == 0 {
-            free = self.freed.wait(free).unwrap_or_else(|e| e.into_inner());
-        }
-        *free -= 1;
-        Slot(self)
-    }
-}
-
-struct Slot<'a>(&'a Slots);
-
-impl Drop for Slot<'_> {
-    fn drop(&mut self) {
-        *self.0.lock() += 1;
-        self.0.freed.notify_one();
-    }
 }
 
 fn options(dim: usize, precision: Precision) -> IndexOptions {
@@ -84,7 +48,7 @@ impl VectorIndex {
             index,
             dim,
             precision,
-            slots: Slots::new(search_slots()),
+            slots: Permits::new(search_slots()),
         };
         v.reserve(0)?;
         Ok(v)
@@ -144,8 +108,8 @@ impl VectorIndex {
         Ok(copy)
     }
 
-    /// Inserts sequentially: concurrent `add` calls beyond usearch's thread-slot pool were
-    /// observed to spin indefinitely, and embedding dominates indexing time anyway.
+    /// Inserts sequentially: concurrent insertion left 0.3-5% of vectors unreturned by a search
+    /// for themselves, at every index size measured.
     pub fn add_many(&mut self, entries: &[(u64, &[f32])]) -> anyhow::Result<()> {
         if entries.is_empty() {
             return Ok(());
@@ -260,6 +224,13 @@ mod tests {
         );
         v.remove_many(&[2]);
         assert_eq!(v.len(), 1);
+    }
+
+    #[test]
+    fn duplicate_keys_in_one_batch_are_refused() {
+        let mut v = VectorIndex::new(4, Precision::F32).unwrap();
+        let x = [1.0, 0.0, 0.0, 0.0];
+        assert!(v.add_many(&[(1, &x), (1, &x)]).is_err());
     }
 
     #[test]

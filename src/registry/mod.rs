@@ -11,7 +11,7 @@ use anyhow::{Context, bail};
 use serde::{Deserialize, Serialize};
 
 use crate::api::types::{
-    ExtensionCount, RepoFailure, RepoInfo, SearchRequest, SearchResponse, SearchResult,
+    ExtensionCount, Passage, RepoFailure, RepoInfo, SearchRequest, SearchResponse, SearchResult,
     StatusOverview, StatusReport,
 };
 use crate::cache::EmbeddingCache;
@@ -19,7 +19,7 @@ use crate::checkout::Checkout;
 use crate::chunk::{Chunker, LanguageRegistry};
 use crate::config::Config;
 use crate::embed::{self, Embedder, InputKind};
-use crate::index::{IndexContext, IndexOptions, IndexReport, WorktreeIndex};
+use crate::index::{IndexContext, IndexOptions, IndexReport, Permits, WorktreeIndex};
 use crate::search::rerank::Reranker;
 use crate::search::{self, Filters, SearchParams, format};
 
@@ -312,6 +312,8 @@ pub struct Engine {
     /// Serializes this process's read-modify-write updates of `registry.json` (see
     /// [`Engine::lock_registry`]).
     registry_writes: Mutex<()>,
+    /// Shared by every pass's [`IndexContext`].
+    full_passes: Arc<Permits>,
 }
 
 /// Canonicalizes a user-supplied path. Called only at the registry boundary.
@@ -385,6 +387,7 @@ impl Engine {
             worktrees: RwLock::new(BTreeMap::new()),
             watcher_state: RwLock::new(BTreeMap::new()),
             registry_writes: Mutex::new(()),
+            full_passes: Arc::new(Permits::new(config.max_concurrent_indexing.max(1))),
             config,
         })
     }
@@ -459,6 +462,7 @@ impl Engine {
             embedder: self.embedder()?,
             cache: self.cache.clone(),
             config: self.config.clone(),
+            full_passes: self.full_passes.clone(),
         })
     }
 
@@ -957,6 +961,11 @@ impl Engine {
                     similarity: h.similarity,
                     text: format::line(it),
                     body: req.with_body.map(|n| format::body(&w.root, it, n)),
+                    passage: it.passage().map(|(line, line_end)| Passage {
+                        line,
+                        line_end,
+                        excerpt: it.excerpt().to_string(),
+                    }),
                 }
             })
             .collect();

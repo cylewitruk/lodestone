@@ -1,11 +1,17 @@
 //! Chunking: one item per definition as identified by the grammar's tags query; files without a
 //! grammar (or without any definitions) are chunked into prose paragraphs. Component files
 //! (`.svelte`) get both: their scripts' definitions and their markup as text.
+//!
+//! Text past the chunk budget is not dropped: long docs, file-level doc blocks (a language's
+//! docs query) and prose definitions are split into windows, each a passage item carrying its
+//! owner's identity so search can group it with the owner.
 
 #[cfg(feature = "lang-clarity")]
 mod clarity;
 mod component;
+mod docs;
 pub mod languages;
+mod window;
 
 use std::cell::RefCell;
 use std::ops::Range;
@@ -13,10 +19,11 @@ use std::path::Path;
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
-use tree_sitter::{Parser, QueryCursor, StreamingIterator};
+use tree_sitter::{Parser, QueryCursor, StreamingIterator, Tree};
 use tree_sitter_tags::TagsContext;
 
 use component::Component;
+use docs::Docs;
 pub use languages::{Language, LanguageInfo, LanguageRegistry, extension_of};
 
 /// Kind assigned to prose chunks.
@@ -24,10 +31,10 @@ pub const TEXT_KIND: &str = "text";
 /// Language assigned to prose chunks from files without a grammar.
 pub const TEXT_LANGUAGE: &str = "text";
 /// Bumped when items gain fields, so existing indexes re-chunk on the next full index.
-const ITEM_FORMAT: u32 = 3;
+const ITEM_FORMAT: u32 = 4;
 
 /// One searchable definition (or prose chunk) extracted from a file.
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Item {
     pub rel_path: String,
     pub language: String,
@@ -49,6 +56,13 @@ pub struct Item {
     pub tagged: bool,
     /// Text that is embedded and lexically indexed.
     pub text: String,
+    /// 1-based inclusive lines of the passage this item embeds, when it is one window of a long
+    /// doc or prose definition; 0 otherwise. A passage carries its owner's kind, names,
+    /// signature and lines, so search groups it with the owner.
+    #[serde(default)]
+    pub passage_start: u32,
+    #[serde(default)]
+    pub passage_end: u32,
 }
 
 impl Item {
@@ -56,6 +70,22 @@ impl Item {
     pub fn doc_text(&self) -> Option<String> {
         let doc = self.doc.trim();
         (!doc.is_empty()).then(|| format!("{} {}\n{doc}", self.kind, self.qualified_name))
+    }
+
+    /// The passage's line range, when this item is one.
+    pub fn passage(&self) -> Option<(u32, u32)> {
+        (self.passage_start > 0).then_some((self.passage_start, self.passage_end))
+    }
+
+    /// The first non-empty line of the embedded text after its header line.
+    pub fn excerpt(&self) -> &str {
+        self.text
+            .split_once('\n')
+            .map_or("", |(_, rest)| rest)
+            .lines()
+            .map(str::trim)
+            .find(|l| !l.is_empty())
+            .unwrap_or("")
     }
 
     pub fn doc_first_line(&self) -> &str {
@@ -224,9 +254,22 @@ impl Chunker {
             stack.push(i);
         }
 
-        let tests = test_ranges(lang, source);
+        let tree = parse(lang, source);
+        let tests = tree
+            .as_ref()
+            .map(|t| test_ranges(lang, t, source))
+            .unwrap_or_default();
+        let docs = match (&lang.docs, &tree) {
+            (Some(q), Some(t)) => q.extract(t, source),
+            _ => Docs::default(),
+        };
+        unclaim_file_docs(&mut defs, &docs);
         let lines = LineIndex::new(source);
         let text = String::from_utf8_lossy(source);
+        let source_lines: Vec<&str> = text.lines().collect();
+        for d in defs.iter_mut().filter(|d| !d.doc.is_empty()) {
+            d.doc = docs::attached(&d.doc, &source_lines, lines.line_of(d.range.start));
+        }
         let mut qualified: Vec<String> = Vec::with_capacity(defs.len());
         let mut signatures: Vec<String> = Vec::with_capacity(defs.len());
         for d in &defs {
@@ -257,7 +300,11 @@ impl Chunker {
             .map(|(i, d)| {
                 let own = own_source(&text, d, &defs, &signatures);
                 let mut body = format!("{rel_path} {} {}\n", d.kind, qualified[i]);
-                if !d.doc.is_empty() {
+                if self.is_long_doc(&d.doc) {
+                    let lead = d.doc.split("\n\n").next().unwrap_or_default();
+                    body.push_str(&truncate(lead, self.max_chars / 4));
+                    body.push('\n');
+                } else if !d.doc.is_empty() {
                     body.push_str(&d.doc);
                     body.push('\n');
                 }
@@ -284,60 +331,121 @@ impl Chunker {
                         .any(|r| r.start <= d.range.start && r.end >= d.range.end),
                     tagged: true,
                     text: truncate(&body, self.max_chars),
+                    ..Item::default()
                 }
             })
             .collect();
+        let passages = self.passages(
+            rel_path,
+            language,
+            &source_lines,
+            &defs,
+            &items,
+            &docs,
+            &lines,
+        );
         items.extend(module);
+        items.extend(passages);
         items
     }
 
-    /// Blank-line-separated paragraphs merged up to the chunk budget; a paragraph over the
-    /// budget is cut at line boundaries first.
+    /// Whether `doc` is long enough to be windowed into passages, its definition embedding only
+    /// its lead.
+    fn is_long_doc(&self, doc: &str) -> bool {
+        doc.len() > self.max_chars / 2
+    }
+
+    /// Passage items: windows of long docs, of prose definitions over the budget and of file- or
+    /// module-level doc blocks. `items[i]` is the item of `defs[i]`.
+    #[allow(clippy::too_many_arguments)]
+    fn passages(
+        &self,
+        rel_path: &str,
+        language: &str,
+        source_lines: &[&str],
+        defs: &[Def],
+        items: &[Item],
+        docs: &Docs,
+        lines: &LineIndex,
+    ) -> Vec<Item> {
+        let line_range = |r: &Range<usize>| {
+            (
+                lines.line_of(r.start),
+                lines.line_of(r.end.saturating_sub(1).max(r.start)),
+            )
+        };
+        let mut out = Vec::new();
+        for (d, owner) in defs.iter().zip(items) {
+            if self.is_long_doc(&d.doc) {
+                let doc = docs::locate(&d.doc, source_lines, owner.line_start);
+                out.extend(self.windows(owner, &doc));
+            }
+            if docs.prose.contains(&d.range) {
+                let children: Vec<(u32, u32)> = d
+                    .children
+                    .iter()
+                    .map(|&c| line_range(&defs[c].range))
+                    .collect();
+                let (first, last) = line_range(&d.range);
+                let own: Vec<(u32, &str)> = (first..=last)
+                    .filter(|n| !children.iter().any(|(s, e)| s <= n && n <= e))
+                    .filter_map(|n| Some((n, *source_lines.get(n as usize - 1)?)))
+                    .collect();
+                let header = owner.text.lines().next().map_or(0, str::len) + 1;
+                let len: usize = own.iter().map(|(_, l)| l.len() + 1).sum();
+                if header + len > self.max_chars {
+                    out.extend(self.windows(owner, &own));
+                }
+            }
+        }
+        for b in &docs.blocks {
+            let block: Vec<(u32, &str)> = b.lines.iter().map(|(n, l)| (*n, l.as_str())).collect();
+            let innermost = defs
+                .iter()
+                .enumerate()
+                .filter(|(_, d)| d.range.start <= b.range.start && b.range.end <= d.range.end)
+                .min_by_key(|(_, d)| d.range.len());
+            let owner = match innermost {
+                Some((i, _)) => items[i].clone(),
+                None => file_owner(rel_path, language, line_range(&b.range)),
+            };
+            out.extend(self.windows(&owner, &block));
+        }
+        out
+    }
+
+    /// `owner`'s passages over `lines`, each embedded after the owner's header line.
+    fn windows(&self, owner: &Item, lines: &[(u32, &str)]) -> Vec<Item> {
+        let header = format!(
+            "{} {} {}\n",
+            owner.rel_path, owner.kind, owner.qualified_name
+        );
+        window::windows(lines, self.max_chars.saturating_sub(header.len()))
+            .into_iter()
+            .map(|w| Item {
+                doc: String::new(),
+                text: format!("{header}{}", w.text),
+                passage_start: w.start,
+                passage_end: w.end,
+                ..owner.clone()
+            })
+            .collect()
+    }
+
+    /// Prose windows of the file (see [`window::windows`]), each within the chunk budget
+    /// with its header.
     fn chunk_text(&self, rel_path: &str, language: &str, source: &[u8]) -> Vec<Item> {
         let text = String::from_utf8_lossy(source);
-        // (first line, lines) of each paragraph or paragraph piece.
-        let mut pieces: Vec<(u32, Vec<&str>)> = Vec::new();
-        let mut cur: Option<(u32, Vec<&str>, usize)> = None;
-        for (i, line) in text.lines().enumerate() {
-            let lineno = i as u32 + 1;
-            if line.trim().is_empty() {
-                if let Some((first, lines, _)) = cur.take() {
-                    pieces.push((first, lines));
-                }
-                continue;
-            }
-            let (first, lines, len) = cur.get_or_insert((lineno, Vec::new(), 0));
-            if *len > 0 && *len + line.len() + 1 > self.max_chars {
-                pieces.push((*first, std::mem::take(lines)));
-                (*first, *len) = (lineno, 0);
-            }
-            lines.push(line);
-            *len += line.len() + 1;
-        }
-        if let Some((first, lines, _)) = cur {
-            pieces.push((first, lines));
-        }
-        let mut items = Vec::new();
-        let mut buf = String::new();
-        let (mut start, mut end) = (0u32, 0u32);
-        for (first, lines) in pieces {
-            let para = lines.join("\n");
-            if !buf.is_empty() && buf.len() + para.len() + 2 > self.max_chars {
-                items.push(self.text_item(rel_path, language, &buf, start, end));
-                buf.clear();
-            }
-            if buf.is_empty() {
-                start = first;
-            } else {
-                buf.push_str("\n\n");
-            }
-            buf.push_str(&para);
-            end = first + lines.len() as u32 - 1;
-        }
-        if !buf.is_empty() {
-            items.push(self.text_item(rel_path, language, &buf, start, end));
-        }
-        items
+        let lines: Vec<(u32, &str)> = text
+            .lines()
+            .enumerate()
+            .map(|(i, l)| (i as u32 + 1, l))
+            .collect();
+        let header = text_header(rel_path);
+        window::windows(&lines, self.max_chars.saturating_sub(header.len()))
+            .into_iter()
+            .map(|w| self.text_item(rel_path, language, &w.text, w.start, w.end))
+            .collect()
     }
 
     /// A prose item for `text`, lines `start..=end`, named after its first line.
@@ -360,10 +468,71 @@ impl Chunker {
             is_test: false,
             tagged: false,
             text: truncate(
-                &format!("{rel_path} {TEXT_KIND}\n{}", text.trim()),
+                &format!("{}{}", text_header(rel_path), text.trim()),
                 self.max_chars,
             ),
+            ..Item::default()
         }
+    }
+}
+
+/// The header line of a prose item's embedded text.
+fn text_header(rel_path: &str) -> String {
+    format!("{rel_path} {TEXT_KIND}\n")
+}
+
+/// Removes a file-level doc block from the doc of a definition after it: tags queries take
+/// every comment directly above a definition as its doc, inner doc comments included.
+fn unclaim_file_docs(defs: &mut [Def], docs: &Docs) {
+    let non_empty = |l: &&str| !l.trim().is_empty();
+    for b in &docs.blocks {
+        let block: Vec<&str> = b
+            .lines
+            .iter()
+            .map(|(_, l)| l.trim())
+            .filter(non_empty)
+            .collect();
+        for d in defs.iter_mut().filter(|d| d.range.start >= b.range.end) {
+            let mut doc = d.doc.lines().enumerate().filter(|(_, l)| non_empty(l));
+            let claimed = block
+                .iter()
+                .all(|want| doc.next().is_some_and(|(_, l)| l.trim() == *want));
+            if claimed {
+                let rest = doc.next().map_or(usize::MAX, |(i, _)| i);
+                d.doc = d.doc.lines().skip(rest).collect::<Vec<_>>().join("\n");
+            }
+        }
+    }
+}
+
+/// The owner of a file-level doc block spanning `lines`: the file's module, named after the
+/// file, or after its directory for files that stand for one (`mod.rs`, `__init__.py`, …).
+fn file_owner(rel_path: &str, language: &str, (start, end): (u32, u32)) -> Item {
+    let path = Path::new(rel_path);
+    let stem = path
+        .file_stem()
+        .map(|s| s.to_string_lossy())
+        .unwrap_or_default();
+    let name = match stem.as_ref() {
+        "mod" | "__init__" | "index" | "package-info" | "doc" => path
+            .parent()
+            .and_then(Path::file_name)
+            .map_or(stem.to_string(), |d| d.to_string_lossy().to_string()),
+        _ => stem.to_string(),
+    };
+    Item {
+        rel_path: rel_path.to_string(),
+        language: language.to_string(),
+        kind: "module".to_string(),
+        qualified_name: name.clone(),
+        line_start: start,
+        line_end: end,
+        name_line: start,
+        name_column: 1,
+        signature: format!("module {name}"),
+        name,
+        tagged: true,
+        ..Item::default()
     }
 }
 
@@ -409,35 +578,39 @@ fn module_item(
         is_test: false,
         tagged: true,
         text: truncate(&body, max_chars),
+        ..Item::default()
+    })
+}
+
+/// `source` parsed with `lang`'s grammar, when its tests or docs query needs the tree.
+fn parse(lang: &Language, source: &[u8]) -> Option<Tree> {
+    if lang.tests.is_none() && lang.docs.is_none() {
+        return None;
+    }
+    PARSER.with(|p| {
+        let mut parser = p.borrow_mut();
+        parser.set_language(&lang.grammar).ok()?;
+        parser.parse(source, None)
     })
 }
 
 /// Byte ranges of nodes captured by the language's tests query.
-fn test_ranges(lang: &Language, source: &[u8]) -> Vec<Range<usize>> {
+fn test_ranges(lang: &Language, tree: &Tree, source: &[u8]) -> Vec<Range<usize>> {
     let Some(query) = &lang.tests else {
         return Vec::new();
     };
     let Some(test_idx) = query.capture_index_for_name("test") else {
         return Vec::new();
     };
-    PARSER.with(|p| {
-        let mut parser = p.borrow_mut();
-        if parser.set_language(&lang.grammar).is_err() {
-            return Vec::new();
+    let mut cursor = QueryCursor::new();
+    let mut out = Vec::new();
+    let mut matches = cursor.matches(query, tree.root_node(), source);
+    while let Some(m) = matches.next() {
+        for c in m.captures().iter().filter(|c| c.index == test_idx) {
+            out.push(c.node.byte_range());
         }
-        let Some(tree) = parser.parse(source, None) else {
-            return Vec::new();
-        };
-        let mut cursor = QueryCursor::new();
-        let mut out = Vec::new();
-        let mut matches = cursor.matches(query, tree.root_node(), source);
-        while let Some(m) = matches.next() {
-            for c in m.captures().iter().filter(|c| c.index == test_idx) {
-                out.push(c.node.byte_range());
-            }
-        }
-        out
-    })
+    }
+    out
 }
 
 /// Definition source with each direct child definition collapsed to its signature, so a
@@ -1276,12 +1449,15 @@ end
             chunker()
                 .chunk("util/time.rs", src)
                 .iter()
-                .all(|i| i.kind != "module")
+                .all(|i| i.kind != "module" || i.passage().is_some())
         );
         let items = chunker()
             .with_module_chunks(true)
             .chunk("util/time.rs", src);
-        let m = items.iter().find(|i| i.kind == "module").unwrap();
+        let m = items
+            .iter()
+            .find(|i| i.kind == "module" && i.passage().is_none())
+            .unwrap();
         assert_eq!(m.name, "time");
         assert!(m.text.contains("//! Time helpers.") && m.text.contains("pub fn now_ms() -> u64"));
     }
@@ -1367,5 +1543,157 @@ end
         // 800-character budget: two 300-character lines per item, and `short` joins the last.
         let lines: Vec<_> = items.iter().map(|i| (i.line_start, i.line_end)).collect();
         assert_eq!(lines, [(1, 2), (3, 6)], "{items:#?}");
+    }
+
+    fn passages(items: &[Item]) -> Vec<&Item> {
+        items.iter().filter(|i| i.passage().is_some()).collect()
+    }
+
+    #[test]
+    fn rust_inner_docs_are_file_passages_not_the_next_definitions_doc() {
+        let src = b"//! Download state machine.\n//! It retries.\n\npub struct A;\n\n/// B's doc.\npub fn b() {}\n";
+        let src = &src[..src.len() - 1];
+        let items = chunker().chunk("net/download/mod.rs", src);
+        let p = passages(&items);
+        assert_eq!(p.len(), 1, "{items:#?}");
+        assert_eq!(
+            (p[0].kind.as_str(), p[0].name.as_str()),
+            ("module", "download")
+        );
+        assert_eq!(p[0].passage(), Some((1, 2)));
+        assert_eq!((p[0].line_start, p[0].line_end), (1, 2));
+        assert!(
+            p[0].text.contains("Download state machine.\nIt retries."),
+            "{}",
+            p[0].text
+        );
+        let a = items.iter().find(|i| i.name == "A").unwrap();
+        assert_eq!(a.doc, "");
+        let flush = b"//! Docs.\npub struct A;\n";
+        let a = chunker().chunk("x.rs", flush);
+        let a = a.iter().find(|i| i.name == "A").unwrap();
+        assert_eq!(a.doc, "", "the inner doc is the file's, not A's");
+    }
+
+    #[test]
+    fn long_docs_are_windowed_and_the_definition_embeds_their_lead() {
+        let mut src = String::from("use x;\n\n/// Overview of the protocol.\n///\n");
+        for i in 0..40 {
+            src.push_str(&format!(
+                "/// Detail {i} about how replication works here.\n"
+            ));
+        }
+        src.push_str("/// TARGET: a node can only replicate up to 256 StackerDBs.\n#[cfg(test)]\npub mod tests;\n\npub struct A;\n");
+        let items = chunker().chunk("stackerdb/mod.rs", src.as_bytes());
+        let m = items
+            .iter()
+            .find(|i| i.name == "tests" && i.passage().is_none())
+            .unwrap();
+        assert!(m.is_test && !m.text.contains("Detail 0"), "{}", m.text);
+        assert!(m.text.contains("Overview of the protocol."));
+        let p = passages(&items);
+        assert!(p.len() > 1 && p.iter().all(|p| p.is_test && p.name == "tests"));
+        assert!(p.iter().all(|p| p.text.len() <= 1200 && p.doc.is_empty()));
+        assert!(
+            p.iter()
+                .all(|p| (p.line_start, p.line_end) == (m.line_start, m.line_end))
+        );
+        let hit = p.iter().find(|p| p.text.contains("TARGET")).unwrap();
+        assert_eq!(hit.passage().unwrap().1, 45, "{hit:#?}");
+        assert!(p.iter().any(|p| p.passage().unwrap().0 == 3));
+    }
+
+    #[test]
+    fn module_inner_docs_belong_to_their_module() {
+        let src = b"pub mod inner {\n    //! Inner module doc.\n    pub fn f() {}\n}\n";
+        let items = chunker().chunk("lib.rs", src);
+        let p = passages(&items);
+        assert_eq!(p.len(), 1, "{items:#?}");
+        assert_eq!((p[0].name.as_str(), p[0].line_start), ("inner", 1));
+        assert_eq!(p[0].passage(), Some((2, 2)));
+    }
+
+    #[test]
+    fn file_docs_in_other_languages() {
+        // (path, source, owner name, passage lines)
+        type Case = (&'static str, &'static [u8], &'static str, (u32, u32));
+        let cases: [Case; 3] = [
+            (
+                "pkg/__init__.py",
+                b"#!/usr/bin/env python\n\"\"\"Package overview.\n\nMore.\n\"\"\"\n\ndef f():\n    pass\n",
+                "pkg",
+                (2, 4),
+            ),
+            (
+                "a/b.go",
+                b"// Copyright 2024 Someone.\n\n// Package b does things.\n// More.\npackage b\n\nfunc F() {}\n",
+                "b",
+                (3, 4),
+            ),
+            (
+                "src/x.ts",
+                b"/**\n * @fileoverview Parses things.\n */\n\nimport y from 'y';\n\nexport function f() {}\n",
+                "x",
+                (2, 2),
+            ),
+        ];
+        for (path, src, name, lines) in cases {
+            let items = chunker().chunk(path, src);
+            let p = passages(&items);
+            assert_eq!(p.len(), 1, "{path}: {items:#?}");
+            assert_eq!(p[0].name, name, "{path}");
+            assert_eq!(p[0].passage(), Some(lines), "{path}: {}", p[0].text);
+            assert!(
+                !p[0].text.contains("Copyright") && !p[0].text.contains("/*"),
+                "{}",
+                p[0].text
+            );
+        }
+    }
+
+    /// None ship (Markdown section windows cost hard-set ranks), but an overlay can mark prose.
+    #[test]
+    fn prose_definitions_from_an_overlay_are_windowed_without_their_children() {
+        let data = crate::testutil::tempdir();
+        crate::testutil::write_tree(
+            &data,
+            &[("queries/markdown/docs.scm", "(section) @prose\n")],
+        );
+        let cfg = LanguagesConfig {
+            tree_sitter_config: None,
+            ..LanguagesConfig::default()
+        };
+        let overlaid = Chunker::new(Arc::new(LanguageRegistry::load(&cfg, &data)), 300);
+        let mut src = String::from("# Guide\n\n");
+        for i in 0..30 {
+            src.push_str(&format!(
+                "Paragraph {i} explains one more part of the guide.\n\n"
+            ));
+        }
+        src.push_str("## Sub\n\nSub text.\n");
+        assert!(passages(&chunker().chunk("GUIDE.md", src.as_bytes())).is_empty());
+        let items = overlaid.chunk("GUIDE.md", src.as_bytes());
+        let p = passages(&items);
+        assert!(
+            p.len() > 1 && p.iter().all(|p| p.name == "Guide"),
+            "{items:#?}"
+        );
+        assert!(p.iter().any(|p| p.text.contains("Paragraph 29")));
+        assert!(p.iter().all(|p| !p.text.contains("Sub text.")));
+        let short = overlaid.chunk("A.md", b"# A\n\nShort.\n");
+        assert!(passages(&short).is_empty());
+    }
+
+    #[test]
+    fn prose_items_fit_the_budget_with_their_header() {
+        let long = "word ".repeat(400);
+        let src = format!("{long}\n\nshort\n");
+        let items = chunker().chunk("notes.txt", src.as_bytes());
+        assert!(items.iter().all(|i| i.text.len() <= 1200), "{items:#?}");
+        let words: usize = items
+            .iter()
+            .map(|i| i.text.split_whitespace().filter(|w| *w == "word").count())
+            .sum();
+        assert_eq!(words, 400);
     }
 }
