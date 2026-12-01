@@ -27,6 +27,9 @@ pub struct Filters {
     pub language: Option<String>,
     pub kinds: Vec<String>,
     pub include_tests: bool,
+    /// Match definitions through their code only: doc passages and the doc-vector list are
+    /// left out, so every similarity compares against code.
+    pub code_only: bool,
 }
 
 /// [`Filters`] compiled against one snapshot: which item ids a search may return.
@@ -38,6 +41,7 @@ struct Admit {
     language: Option<String>,
     kinds: Vec<String>,
     include_tests: bool,
+    code_only: bool,
 }
 
 impl Admit {
@@ -73,6 +77,7 @@ impl Admit {
             language: f.language.clone(),
             kinds: f.kinds.clone(),
             include_tests: f.include_tests,
+            code_only: f.code_only,
         })
     }
 
@@ -91,6 +96,7 @@ impl Admit {
                 .is_none_or(|l| it.language.eq_ignore_ascii_case(l))
             && (self.kinds.is_empty() || self.kinds.contains(&it.kind))
             && (self.include_tests || !it.is_test)
+            && !(self.code_only && it.passage().is_some())
             && self
                 .include
                 .as_ref()
@@ -240,7 +246,11 @@ pub fn search(snap: &Snapshot, lexical: &Lexical, p: &SearchParams) -> anyhow::R
         None => Vec::new(),
     };
     let doc_hits: Vec<(u64, f32)> = match p.query_vector {
-        Some(q) if p.config.doc_weight > 0.0 && snap.doc_vectors.dim() == q.len() => {
+        Some(q)
+            if p.config.doc_weight > 0.0
+                && !p.filters.code_only
+                && snap.doc_vectors.dim() == q.len() =>
+        {
             owners(k, &snap.items, |n| snap.doc_vectors.search(q, n, admits))?
         }
         _ => Vec::new(),

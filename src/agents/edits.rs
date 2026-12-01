@@ -186,8 +186,8 @@ fn touches(lines: &BTreeSet<u32>, first: u32, last: u32) -> bool {
     lines.range(first..=last.max(first)).next().is_some()
 }
 
-/// The definitions of the edited file at `path` that the edits wrote into. Tests and definitions
-/// holding others are left out; those others are each checked.
+/// The definitions of the edited file at `path` that the edits wrote into. Tests, doc passages
+/// and definitions holding others are left out; those others are each checked.
 fn added(chunker: &Chunker, path: &str, edited: &Edited) -> Vec<Item> {
     let items = chunker.chunk(path, edited.text.as_bytes());
     let holds_others = |it: &Item| {
@@ -200,7 +200,7 @@ fn added(chunker: &Chunker, path: &str, edited: &Edited) -> Vec<Item> {
     };
     items
         .iter()
-        .filter(|it| it.tagged && !it.is_test && !holds_others(it))
+        .filter(|it| it.tagged && !it.is_test && it.passage().is_none() && !holds_others(it))
         .filter(|it| touches(&edited.written, it.line_start, it.line_end))
         .cloned()
         .collect()
@@ -212,6 +212,25 @@ fn is_edited(r: &SearchResult, rel: &Path, item: &Item, edited: &Edited) -> bool
     Path::new(&r.path) == rel
         && (r.qualified_name == item.qualified_name
             || touches(&edited.replaced, r.line, r.line_end))
+}
+
+/// The most similar of `results` at or above `threshold` that is another definition than `item`
+/// changes, matched through its code: a hit through a doc passage (a definition's long doc, a
+/// file's docs) likens the new code to documentation. The search asks for code only; this
+/// covers daemons that predate that.
+fn best_match(
+    results: Vec<SearchResult>,
+    rel: &Path,
+    item: &Item,
+    edited: &Edited,
+    threshold: f32,
+) -> Option<(f32, SearchResult)> {
+    results
+        .into_iter()
+        .filter(|r| r.passage.is_none() && !is_edited(r, rel, item, edited))
+        .filter_map(|r| Some((r.similarity?, r)))
+        .filter(|(s, _)| *s >= threshold)
+        .max_by(|a, b| a.0.total_cmp(&b.0))
 }
 
 /// `path` with symlinks resolved, also when the file does not exist yet.
@@ -255,6 +274,7 @@ pub fn hint(tool: &str, input: &Value, dir: &Path, config: &Config) -> Option<St
             repo: Some(repo.to_string_lossy().into_owned()),
             language: Some(item.language.clone()),
             top_k: TOP_K,
+            code_only: true,
             ..SearchRequest::default()
         };
         let Ok(resp) = client.search_before(&req, deadline) else {
@@ -264,14 +284,7 @@ pub fn hint(tool: &str, input: &Value, dir: &Path, config: &Config) -> Option<St
         let Ok(rel) = path.strip_prefix(root) else {
             break;
         };
-        let best = resp
-            .results
-            .into_iter()
-            .filter(|r| !is_edited(r, rel, item, &edited))
-            .filter_map(|r| Some((r.similarity?, r)))
-            .filter(|(s, _)| *s >= threshold)
-            .max_by(|a, b| a.0.total_cmp(&b.0));
-        if let Some((similarity, r)) = best {
+        if let Some((similarity, r)) = best_match(resp.results, rel, item, &edited, threshold) {
             matches.push((similarity, root.join(&r.path), r, &item.name));
         }
     }
@@ -301,6 +314,7 @@ pub fn hint(tool: &str, input: &Value, dir: &Path, config: &Config) -> Option<St
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::api::types::Passage;
     use serde_json::json;
 
     fn chunker(path: &str) -> Chunker {
@@ -432,6 +446,49 @@ mod tests {
         assert_eq!(added_names("src/a.rs", &old, &body), ["kept"]);
         assert!(added_names("src/a.rs", &old, &[edit(Some("\n\n"), "\n\n\n")]).is_empty());
         assert!(added_names("a.unknown", "", &[edit(None, &new)]).is_empty());
+    }
+
+    #[test]
+    fn doc_passages_are_not_checked() {
+        let line = format!("/// {}\n", "word ".repeat(60));
+        let old = format!(
+            "//! File docs.\n\n{}fn long_doc() -> u32 {{\n    1\n}}\n",
+            line.repeat(6)
+        );
+        let body = [edit(Some("    1"), "    2")];
+        assert_eq!(added_names("src/a.rs", &old, &body), ["long_doc"]);
+        let file_doc = [edit(Some("//! File docs."), "//! Other docs.")];
+        assert!(added_names("src/a.rs", &old, &file_doc).is_empty());
+    }
+
+    #[test]
+    fn matches_through_doc_passages_are_not_reused() {
+        let old = "fn kept() {}\n";
+        let edited = apply(old, &[edit(None, "fn kept() {}\nfn added() {}\n")]).unwrap();
+        let item = &added(&chunker("src/a.rs"), "src/a.rs", &edited)[0];
+        let result = |name: &str, similarity: f32, passage: bool| SearchResult {
+            path: "src/b.rs".into(),
+            line: 1,
+            line_end: 3,
+            name: name.into(),
+            qualified_name: name.into(),
+            similarity: Some(similarity),
+            passage: passage.then(|| Passage {
+                line: 1,
+                line_end: 2,
+                excerpt: String::new(),
+            }),
+            ..SearchResult::default()
+        };
+        let results = vec![
+            result("documented", 0.95, true),
+            result("helper", 0.9, false),
+            result("faint", 0.5, false),
+        ];
+        let best = best_match(results, Path::new("src/a.rs"), item, &edited, 0.8);
+        assert_eq!(best.map(|(_, r)| r.name), Some("helper".into()));
+        let only_docs = vec![result("documented", 0.95, true)];
+        assert!(best_match(only_docs, Path::new("src/a.rs"), item, &edited, 0.8).is_none());
     }
 
     #[test]

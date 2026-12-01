@@ -165,6 +165,7 @@ async fn search_get(
         paths: q.path.into_iter().collect(),
         kinds: Vec::new(),
         with_body: q.with_body,
+        code_only: false,
     };
     s.lease_request(req.repo.as_deref());
     let engine = s.engine.clone();

@@ -416,6 +416,7 @@ fn run(cli: Cli, mut config: Config) -> anyhow::Result<()> {
                 paths,
                 kinds: Vec::new(),
                 with_body,
+                code_only: false,
             };
             let resp = match daemon(true)? {
                 Some(c) => c.search(&req)?,

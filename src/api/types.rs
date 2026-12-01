@@ -38,6 +38,9 @@ pub struct SearchRequest {
     /// Lines of source to include per result (REST only).
     #[serde(default)]
     pub with_body: Option<usize>,
+    /// See [`crate::search::Filters::code_only`].
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub code_only: bool,
 }
 
 /// Takes or renews an agent session's lease (`POST /v1/sessions`).
@@ -547,6 +550,7 @@ mod tests {
             query: "q".into(),
             top_k: DEFAULT_TOP_K,
             kinds: vec!["function".into()],
+            code_only: true,
             ..Default::default()
         });
         roundtrip(SearchResult {
@@ -605,6 +609,7 @@ mod tests {
         let r: SearchRequest = serde_json::from_str(r#"{"query":"x"}"#).unwrap();
         assert_eq!(r.top_k, DEFAULT_TOP_K);
         assert!(!r.include_tests);
+        assert!(!r.code_only);
     }
 
     const NOW: u64 = 1_800_000_000;
