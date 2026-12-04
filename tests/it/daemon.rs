@@ -3,7 +3,12 @@
 //! switches, concurrent clients and crash consistency.
 
 use std::fs;
+use std::io::{Read, Write};
 use std::net::TcpListener;
+#[cfg(not(unix))]
+use std::net::{TcpListener as FakeListener, TcpStream as FakeStream};
+#[cfg(unix)]
+use std::os::unix::net::{UnixListener as FakeListener, UnixStream as FakeStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::slice;
@@ -953,9 +958,8 @@ fn stop_and_sigterm_shut_the_daemon_down_gracefully() {
     assert!(!socket.exists());
 }
 
-/// `lode stop` waits for a daemon still starting (holding the socket's lock, not yet answering)
-/// rather than taking it for none.
-#[cfg(unix)]
+/// `lode stop` waits for a daemon still starting (holding the endpoint's lock, not yet
+/// answering) rather than taking it for none.
 #[test]
 fn stop_waits_for_a_daemon_still_starting() {
     let home = on_demand_home(0);
@@ -1072,6 +1076,94 @@ fn disable_keeps_the_daemon_stopped_until_enable() {
     assert!(run(&["stop"]).0);
     let (ok, text) = run(&["enable"]);
     assert!(ok && text.contains("not disabled"), "{text}");
+}
+
+/// A stand-in daemon at `home`'s endpoint, holding its lock.
+struct FakeDaemon {
+    lock: fs::File,
+    listener: FakeListener,
+}
+
+impl FakeDaemon {
+    fn bind(home: &Path) -> Self {
+        let config = home_config(home);
+        let lock = fs::File::create(config.lock_path()).unwrap();
+        lock.lock().unwrap();
+        #[cfg(unix)]
+        let listener = FakeListener::bind(config.socket_path()).unwrap();
+        #[cfg(not(unix))]
+        let listener = {
+            let lodestone::config::Endpoint::Tcp(port) = config.endpoint();
+            FakeListener::bind(("127.0.0.1", port)).unwrap()
+        };
+        Self { lock, listener }
+    }
+
+    /// Answers every request `200 []` until one for `/v1/shutdown`, which it leaves unanswered.
+    fn serve_until_shutdown(&self) -> FakeStream {
+        loop {
+            let (mut stream, _) = self.listener.accept().unwrap();
+            let mut head = Vec::new();
+            let mut byte = [0];
+            while !head.ends_with(b"\r\n\r\n") && stream.read(&mut byte).unwrap() == 1 {
+                head.push(byte[0]);
+            }
+            if String::from_utf8_lossy(&head).starts_with("POST /v1/shutdown ") {
+                return stream;
+            }
+            let _ = stream
+                .write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\nconnection: close\r\n\r\n[]");
+        }
+    }
+}
+
+/// `lode stop` gives up on a daemon that answers probes but never accepts the shutdown request,
+/// rather than waiting on it indefinitely.
+#[test]
+fn stop_gives_up_on_a_daemon_that_stalls_on_shutdown() {
+    let home = on_demand_home(0);
+    let daemon = FakeDaemon::bind(&home);
+    // Holds the daemon and the unanswered request open until joined.
+    let fake = std::thread::spawn(move || (daemon.serve_until_shutdown(), daemon));
+    let started = Instant::now();
+    let out = lode(&home).arg("stop").output().unwrap();
+    assert!(!out.status.success(), "{out:?}");
+    assert!(
+        started.elapsed() < Duration::from_secs(20),
+        "{:?}",
+        started.elapsed()
+    );
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("shutdown request"), "{err}");
+    drop(fake.join().unwrap());
+}
+
+/// `lode stop` returns only once the daemon releases its endpoint's lock, not when it stops
+/// answering (it may still be draining a long request).
+#[test]
+fn stop_waits_for_the_daemon_to_release_its_lock() {
+    let home = on_demand_home(0);
+    let daemon = FakeDaemon::bind(&home);
+    let released = std::thread::spawn(move || {
+        let mut req = daemon.serve_until_shutdown();
+        req.write_all(b"HTTP/1.1 202 Accepted\r\ncontent-length: 0\r\nconnection: close\r\n\r\n")
+            .unwrap();
+        drop(req);
+        let FakeDaemon { lock, listener } = daemon;
+        drop(listener);
+        std::thread::sleep(Duration::from_secs(1));
+        let at = Instant::now();
+        drop(lock);
+        at
+    });
+    let out = lode(&home).arg("stop").output().unwrap();
+    let returned = Instant::now();
+    assert!(out.status.success(), "{out:?}");
+    assert!(String::from_utf8_lossy(&out.stdout).contains("stopped"));
+    assert!(
+        returned >= released.join().unwrap(),
+        "stop returned before the lock was released"
+    );
 }
 
 /// `lode upgrade --force` in an install the lodestone installer made (a sandboxed receipt and
