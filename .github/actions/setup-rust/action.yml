@@ -1,0 +1,30 @@
+name: Set up Rust
+description: The pinned toolchain alone, and the Rust cache.
+
+inputs:
+  save-if:
+    description: Whether to save the cache.
+    required: true
+  workspace:
+    description: The Cargo workspace whose target directory is cached.
+    default: .
+
+runs:
+  using: composite
+  steps:
+    - uses: actions-rust-lang/setup-rust-toolchain@v2
+      with:
+        build-warnings: warn
+        cache: false
+    # The cache key hashes every installed toolchain, so a runner image shipping a new stable
+    # would otherwise invalidate the cache although only the pinned one builds.
+    - name: Remove the runner image's other toolchains
+      shell: bash
+      run: |
+        pinned=$(rustup show active-toolchain | cut -d' ' -f1)
+        rustup toolchain list --quiet | { grep -vx "$pinned" || true; } |
+          while read -r toolchain; do rustup toolchain uninstall "$toolchain"; done
+    - uses: Swatinem/rust-cache@v2
+      with:
+        save-if: ${{ inputs.save-if }}
+        workspaces: ${{ inputs.workspace }}
