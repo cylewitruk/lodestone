@@ -125,3 +125,16 @@ fn doctor_reports_each_check_and_fails_on_a_broken_install() {
 
     sandbox.lode(&home, &root, &["stop"]);
 }
+
+#[test]
+fn doctor_warns_while_lodestone_is_disabled() {
+    let sandbox = Sandbox::new();
+    let home = on_demand_home(60);
+    let root = repo(1);
+    let out = sandbox.lode(&home, &root, &["disable"]);
+    assert!(out.status.success(), "{out:?}");
+    let (_, r) = sandbox.doctor(&home, &root);
+    let daemon = check(&r, "daemon");
+    assert_eq!(daemon["outcome"], "warn", "{r:#}");
+    assert_eq!(daemon["fix"], "`lode enable`", "{r:#}");
+}

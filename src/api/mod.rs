@@ -18,6 +18,7 @@ use axum::{Json, Router};
 use serde::Deserialize;
 use serde_json::Value;
 
+use crate::client;
 use crate::config::Config;
 use crate::index::{IndexOptions, WorktreeIndex};
 use crate::registry::{self, Engine};
@@ -426,6 +427,9 @@ pub fn router(state: AppState) -> Router {
 pub async fn serve(config: Config, on_demand: bool) -> anyhow::Result<()> {
     // Before the model loads, so a second daemon started at the same time gives up at once.
     let listeners = Listeners::bind(&config).await?;
+    // Once the endpoint is ours: `lode disable` writes the file before stopping the daemon, so a
+    // daemon either sees it here or is visible to that stop.
+    anyhow::ensure!(!client::disabled(&config), client::DISABLED);
     let idle_timeout = Duration::from_secs(config.idle_timeout_secs);
     let engine = Arc::new(tokio::task::spawn_blocking(move || Engine::from_env(config)).await??);
     {

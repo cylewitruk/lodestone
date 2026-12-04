@@ -614,6 +614,11 @@ impl Config {
         self.socket_path().with_extension("lock")
     }
 
+    /// While this file exists, no daemon starts (`lode disable`).
+    pub fn disabled_path(&self) -> PathBuf {
+        self.data_dir().join("disabled")
+    }
+
     /// The lock a daemon holds while it owns the endpoint, from bind until it exits. Keyed by
     /// port, as the endpoint is, so it is found whatever the data directory.
     #[cfg(not(unix))]
