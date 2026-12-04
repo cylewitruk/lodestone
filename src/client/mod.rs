@@ -57,6 +57,9 @@ pub fn enable(config: &Config) -> anyhow::Result<bool> {
     }
 }
 
+/// How long a daemon has to accept a shutdown request; it answers before it starts stopping.
+const SHUTDOWN_ANSWER: Duration = Duration::from_secs(5);
+
 /// Starts `lode serve --on-demand` in the background, detached from the caller's process group
 /// and logging to `<data dir>/daemon.log`. Losing a race with another starter is harmless: the
 /// second daemon cannot bind the port and exits.
@@ -135,52 +138,23 @@ fn keep_std_handles() {
     }
 }
 
-/// Whether some daemon holds the socket's lock, i.e. is running or still loading its model.
-#[cfg(unix)]
-fn daemon_starting(config: &Config) -> bool {
+/// Whether a daemon owns the endpoint: holds its lock, from bind (before it answers, while it
+/// loads its model) until it exits (after it stops answering, while it drains requests).
+pub fn daemon_present(config: &Config) -> bool {
     std::fs::File::open(config.lock_path())
         .is_ok_and(|f| matches!(f.try_lock(), Err(std::fs::TryLockError::WouldBlock)))
 }
 
-#[cfg(not(unix))]
-fn daemon_starting(_: &Config) -> bool {
-    true
-}
-
-/// Waits up to `timeout` for the daemon to exit: on Unix until it releases its socket's lock,
-/// elsewhere until it stops answering.
+/// Waits up to `timeout` for the daemon to exit, i.e. release its endpoint's lock.
 pub fn wait_until_stopped(config: &Config, timeout: Duration) -> anyhow::Result<()> {
     let deadline = Instant::now() + timeout;
-    loop {
-        #[cfg(unix)]
-        let alive = daemon_starting(config);
-        #[cfg(not(unix))]
-        let alive = Client::connect(&config.endpoint()).is_some();
-        if !alive {
-            return Ok(());
-        }
+    while daemon_present(config) {
         if Instant::now() >= deadline {
             bail!("the lodestone daemon is still running after {timeout:?}");
         }
         std::thread::sleep(Duration::from_millis(100));
     }
-}
-
-/// Whether a daemon owns the endpoint, answering or still loading its model (it binds first): on
-/// Unix, holds the socket's lock; elsewhere, accepts TCP connections.
-#[cfg(unix)]
-pub fn daemon_present(config: &Config) -> bool {
-    daemon_starting(config)
-}
-
-#[cfg(not(unix))]
-pub fn daemon_present(config: &Config) -> bool {
-    let Endpoint::Tcp(port) = config.endpoint();
-    std::net::TcpStream::connect_timeout(
-        &std::net::SocketAddr::from(([127, 0, 0, 1], port)),
-        Duration::from_millis(300),
-    )
-    .is_ok()
+    Ok(())
 }
 
 /// Stops the daemon, if any, waiting up to [`START_WAIT`] for one still starting to answer and
@@ -229,7 +203,7 @@ pub fn connect_or_start(
             return Ok(c);
         }
         if let Some(status) = child.try_wait()?
-            && !daemon_starting(config)
+            && !daemon_present(config)
         {
             bail!(
                 "the lodestone daemon exited ({status}); see {}",
@@ -384,7 +358,13 @@ impl Client {
         let resp = self
             .agent
             .post(format!("{}/v1/shutdown", self.base))
-            .send_empty()?;
+            .config()
+            .timeout_global(Some(SHUTDOWN_ANSWER))
+            .build()
+            .send_empty()
+            .with_context(|| {
+                format!("the daemon did not accept a shutdown request within {SHUTDOWN_ANSWER:?}")
+            })?;
         if !resp.status().is_success() {
             bail!("the daemon refused to stop: {}", resp.status());
         }
