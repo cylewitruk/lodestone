@@ -25,6 +25,38 @@ pub const START_WAIT: Duration = Duration::from_secs(120);
 /// How long to wait for a stopping daemon to exit.
 pub const STOP_WAIT: Duration = Duration::from_secs(30);
 
+/// Why no daemon starts while lodestone is disabled.
+pub const DISABLED: &str =
+    "lodestone is disabled: no daemon starts until `lode enable` (`--local` runs in-process)";
+
+/// Whether `lode disable` keeps the daemon from starting.
+pub fn disabled(config: &Config) -> bool {
+    config.disabled_path().exists()
+}
+
+/// Keeps the daemon from starting until [`enable`], then stops the running one. The file comes
+/// first, and a daemon checks for it once it owns its endpoint, so one starting meanwhile either
+/// exits or is stopped here. Whether a daemon ran.
+pub fn disable(config: &Config) -> anyhow::Result<bool> {
+    let path = config.disabled_path();
+    std::fs::create_dir_all(config.data_dir())?;
+    std::fs::write(&path, "`lode enable` removes this file\n")
+        .with_context(|| format!("writing {}", path.display()))?;
+    stop_daemon(config).context(
+        "lodestone is disabled, but stopping the running daemon failed; retry `lode disable`",
+    )
+}
+
+/// Undoes [`disable`]. Whether lodestone was disabled.
+pub fn enable(config: &Config) -> anyhow::Result<bool> {
+    let path = config.disabled_path();
+    match std::fs::remove_file(&path) {
+        Ok(()) => Ok(true),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e).with_context(|| format!("removing {}", path.display())),
+    }
+}
+
 /// Starts `lode serve --on-demand` in the background, detached from the caller's process group
 /// and logging to `<data dir>/daemon.log`. Losing a race with another starter is harmless: the
 /// second daemon cannot bind the port and exits.
@@ -174,12 +206,14 @@ pub fn stop_daemon(config: &Config) -> anyhow::Result<bool> {
 }
 
 /// Connects to the daemon, starting one on demand and waiting up to `wait` for it. Fails early
-/// when the started daemon exits and no other daemon is starting (a lost race is not a failure).
+/// when the started daemon exits and no other daemon is starting (a lost race is not a failure),
+/// and as soon as lodestone is [`disabled`], before or while waiting.
 pub fn connect_or_start(
     config: &Config,
     config_path: Option<&Path>,
     wait: Duration,
 ) -> anyhow::Result<Client> {
+    anyhow::ensure!(!disabled(config), DISABLED);
     let endpoint = config.endpoint();
     if let Some(c) = Client::connect(&endpoint) {
         return Ok(c);
@@ -188,7 +222,10 @@ pub fn connect_or_start(
     let log = config.data_dir().join("daemon.log");
     let deadline = Instant::now() + wait;
     loop {
-        if let Some(c) = Client::connect(&endpoint) {
+        let c = Client::connect(&endpoint);
+        // Disabled since: the started daemon refuses to serve, and one answering is stopping.
+        anyhow::ensure!(!disabled(config), DISABLED);
+        if let Some(c) = c {
             return Ok(c);
         }
         if let Some(status) = child.try_wait()?

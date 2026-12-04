@@ -66,6 +66,7 @@ If the watcher fails, lodestone rescans every 60 s and says so in `lode status`.
 | ---- | ---- |
 | `lode serve [--port N]` | run the daemon in the foreground, always on; `--port` adds TCP |
 | `lode stop` | stop the daemon gracefully |
+| `lode disable` / `lode enable` | stop the daemon and keep it from starting / let it start again |
 | `lode mcp` | MCP server over stdio; starts the daemon on demand |
 | `lode register [path]` | add, watch and index a worktree (default: the current checkout) |
 | `lode unregister [name\|path]` | unregister a worktree and delete its index (alias `rm`; default: the current one) |
@@ -83,6 +84,14 @@ If the watcher fails, lodestone rescans every 60 s and says so in `lode status`.
 `search`, `register` and `index` start the daemon if needed. `status` and `unregister` never start
 one; without a daemon they act on the indexes directly. `--local` runs everything in-process.
 
+`lode disable` writes `<data dir>/disabled` and stops the daemon at the configured endpoint (as
+`lode stop` does). While that file exists nothing starts a daemon for that data directory:
+`search`, `register`, `index` and `lode serve` fail and say so, session hooks add nothing, and the
+`lode mcp` relays of running agent sessions answer each tool call with an error telling the agent
+to use a text search instead. `status`, `unregister` and `--local` commands still run in-process.
+`lode enable` removes the file; running sessions' relays start the daemon again on their next call
+or lease renewal (every 30 s).
+
 Once a day, a command run at a terminal looks up the latest GitHub release in the background and
 later ones print a line on stderr while it is newer. `mcp`, `serve`, hooks and `--json` output
 never do; `doctor` reports it as a check. `LODESTONE_NO_UPDATE_CHECK=1` turns it off.
@@ -96,7 +105,7 @@ not ok. It starts no daemon and embeds nothing.
 
 | Check | Looks at |
 | ---- | ---- |
-| `daemon` | answers, runs this `lode`'s version, and listens on the configured `port` |
+| `daemon` | answers, runs this `lode`'s version, and listens on the configured `port`; warns while disabled, fails if a daemon runs anyway |
 | `model` | a `remote` embedder answers; a local model is loaded by the daemon, else downloaded |
 | `repository` | the current checkout: registered, indexed, fresh, and its watcher without errors |
 | `claude`, `codex`, `antigravity` | for each harness on PATH: what `lode install` writes (skill, MCP server, hooks, Antigravity's plugin manifest), running this `lode` (user scope, or the repository's when only it has lodestone) |

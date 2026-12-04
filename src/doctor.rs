@@ -215,6 +215,16 @@ pub fn checks(s: &Setup) -> Vec<Check<'_>> {
 /// The daemon: answering, at this binary's version, on the configured endpoints.
 fn daemon(s: &Setup) -> anyhow::Result<Finding> {
     let at = s.config.endpoint();
+    if client::disabled(&s.config) {
+        return Ok(if s.daemon.is_some() || client::daemon_present(&s.config) {
+            Finding::fail(
+                format!("disabled, but a daemon still runs at {at}"),
+                "`lode disable` stops it; `lode enable` re-enables lodestone",
+            )
+        } else {
+            Finding::warn("disabled: no daemon starts", "`lode enable`")
+        });
+    }
     let Some(c) = &s.daemon else {
         return Ok(if client::daemon_present(&s.config) {
             Finding::warn(
