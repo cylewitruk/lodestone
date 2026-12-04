@@ -18,7 +18,7 @@ pub use install::{
 pub use relay::run as run_relay;
 
 use crate::api::types::SessionRequest;
-use crate::client::{Client, start_daemon};
+use crate::client::{self, Client, start_daemon};
 use crate::config::Config;
 use crate::registry;
 use crate::shell;
@@ -224,8 +224,12 @@ pub fn nudge(
 ///
 /// A running daemon is asked, and starts catching that worktree up at once. With no daemon, the
 /// registry decides, and an on-demand daemon is started in the background so the model loads
-/// while the session starts.
+/// while the session starts. Nothing while lodestone is disabled, so no hook points agents at
+/// tools that cannot answer.
 fn serves(dir: &Path, config: &Config, config_path: Option<&Path>) -> Option<Served> {
+    if client::disabled(config) {
+        return None;
+    }
     let inside = |repos: Vec<(String, PathBuf)>| {
         let repos = registry::inside(repos, dir);
         (!repos.is_empty()).then_some(Served::Inside(repos))

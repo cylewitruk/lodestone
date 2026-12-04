@@ -52,6 +52,11 @@ enum Cmd {
     Mcp,
     /// Stop the running daemon: it finishes in-flight requests, then exits.
     Stop,
+    /// Stop the daemon and keep anything (agent sessions included) from starting it until
+    /// `lode enable`.
+    Disable,
+    /// Undo `lode disable`: agent sessions and commands start the daemon on demand again.
+    Enable,
     /// Register a worktree: canonicalize, add to the registry, watch, index if needed. Without a
     /// path, the git checkout of the current directory.
     Register { path: Option<PathBuf> },
@@ -304,6 +309,28 @@ fn run(cli: Cli, mut config: Config) -> anyhow::Result<()> {
                 println!("stopped");
             } else {
                 println!("no lodestone daemon running");
+            }
+            Ok(())
+        }
+        Cmd::Disable => {
+            let stopped = if client::disable(&config)? {
+                " and stopped the daemon"
+            } else {
+                ""
+            };
+            println!(
+                "disabled lodestone{stopped}; nothing starts the daemon until `lode enable`. \
+                 Agent sessions' search tools say it is disabled."
+            );
+            Ok(())
+        }
+        Cmd::Enable => {
+            if client::enable(&config)? {
+                println!(
+                    "enabled lodestone; agent sessions and commands start the daemon on demand"
+                );
+            } else {
+                println!("lodestone is not disabled");
             }
             Ok(())
         }

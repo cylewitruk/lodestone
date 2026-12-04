@@ -633,6 +633,11 @@ impl Config {
         self.socket_path().with_extension("lock")
     }
 
+    /// While this file exists, no daemon starts (`lode disable`).
+    pub fn disabled_path(&self) -> PathBuf {
+        self.data_dir().join("disabled")
+    }
+
     #[cfg(unix)]
     pub fn socket_path(&self) -> PathBuf {
         if let Some(p) = &self.socket {

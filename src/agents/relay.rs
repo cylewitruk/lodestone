@@ -30,7 +30,7 @@ use tokio::sync::watch;
 use super::marker;
 use crate::api::mcp::{server_info, tools};
 use crate::api::types::{NOT_LOCAL, SessionRequest, ToolRequest};
-use crate::client::{Client, START_WAIT, connect_or_start};
+use crate::client::{self, Client, START_WAIT, connect_or_start};
 use crate::config::Config;
 use crate::file_url;
 
@@ -44,6 +44,9 @@ const SESSION_ENV: &str = "CLAUDE_CODE_SESSION_ID";
 const NO_ROOTS: &str = "the client named no workspace roots; pass `repo`";
 /// The key of the roots request in a call's input requests and responses.
 const ROOTS_INPUT: &str = "roots";
+/// A call's error while lodestone is disabled. It steers agents away from `lode enable` and
+/// `--local`, which would load the model the user disabled lodestone to keep out of memory.
+const DISABLED_TOOL: &str = "lodestone is disabled, so its tools are unavailable until the user runs `lode enable`. Use a text search (grep, rg) instead; do not enable lodestone or run `lode` yourself.";
 
 struct Daemon {
     config: Config,
@@ -209,8 +212,11 @@ impl ServerHandler for Relay {
         _context: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, ErrorData> {
         let mut local = self.daemon.local.subscribe();
-        // A running daemon answers the first lease within moments of startup.
-        let _ = tokio::time::timeout(LOCALITY_WAIT, local.wait_for(Option::is_some)).await;
+        // A running daemon answers the first lease within moments of startup; none starts while
+        // lodestone is disabled.
+        if !client::disabled(&self.daemon.config) {
+            let _ = tokio::time::timeout(LOCALITY_WAIT, local.wait_for(Option::is_some)).await;
+        }
         let local = *local.borrow() == Some(true);
         self.daemon.listed_local.store(local, Ordering::SeqCst);
         Ok(ListToolsResult::with_all_items(tools(local)))
@@ -225,6 +231,9 @@ impl ServerHandler for Relay {
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
         let d = self.daemon.clone();
+        if client::disabled(&d.config) {
+            return Ok(CallToolResult::error(vec![ContentBlock::text(DISABLED_TOOL)]).into());
+        }
         let roots = request
             .input_responses
             .as_ref()
@@ -284,6 +293,10 @@ impl ServerHandler for Relay {
         }
         let result = match out {
             Ok(Ok(text)) => CallToolResult::success(vec![ContentBlock::text(text)]),
+            // Disabled while the call was in flight.
+            Ok(Err(_)) | Err(_) if client::disabled(&self.daemon.config) => {
+                CallToolResult::error(vec![ContentBlock::text(DISABLED_TOOL)])
+            }
             Ok(Err(msg)) | Err(msg) => CallToolResult::error(vec![ContentBlock::text(msg)]),
         };
         Ok(result.into())
@@ -344,6 +357,9 @@ pub async fn run(config: Config, config_path: Option<PathBuf>) -> anyhow::Result
     // wait for it if it is not ready.
     let warm = daemon.clone();
     tokio::task::spawn_blocking(move || {
+        if client::disabled(&warm.config) {
+            return;
+        }
         if let Err(e) = warm.reconnect(warm.listed_local()) {
             tracing::warn!("{e:#}");
         }
@@ -352,6 +368,10 @@ pub async fn run(config: Config, config_path: Option<PathBuf>) -> anyhow::Result
     let renew = tokio::spawn(async move {
         loop {
             tokio::time::sleep(RENEW).await;
+            // The timer keeps running, so leases resume after `lode enable`.
+            if client::disabled(&renewer.config) {
+                continue;
+            }
             let d = renewer.clone();
             let _ = tokio::task::spawn_blocking(move || {
                 let local_only = d.listed_local();

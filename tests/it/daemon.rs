@@ -978,6 +978,103 @@ fn stop_waits_for_a_daemon_still_starting() {
     assert!(String::from_utf8_lossy(&out.stdout).contains("no lodestone daemon running"));
 }
 
+/// `lode disable` stops the daemon, and nothing starts one until `lode enable`: not the CLI, not
+/// `lode serve`, not an agent's `lode mcp` relay or session hook.
+#[test]
+fn disable_keeps_the_daemon_stopped_until_enable() {
+    use std::io::{BufRead, BufReader, Write};
+
+    let root = git_repo(3);
+    let home = on_demand_home(30);
+    let run = |args: &[&str]| {
+        let out = lode(&home)
+            .args(args)
+            .current_dir(&root)
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&out.stdout).into_owned()
+            + &String::from_utf8_lossy(&out.stderr);
+        (out.status.success(), text)
+    };
+    let (ok, text) = run(&["register"]);
+    assert!(ok, "{text}");
+
+    // An agent session's relay, running throughout.
+    let mut relay = lode(&home)
+        .arg("mcp")
+        .current_dir(&root)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut stdin = relay.stdin.take().unwrap();
+    let mut lines = BufReader::new(relay.stdout.take().unwrap()).lines();
+    let mut send = |v: Value| writeln!(stdin, "{v}").unwrap();
+    send(
+        json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+        "protocolVersion": "2025-06-18", "capabilities": {},
+        "clientInfo": { "name": "test", "version": "0" } } }),
+    );
+    rpc_response(&mut lines, 1);
+    send(json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }));
+    let mut search = |id: u64| {
+        send(
+            json!({ "jsonrpc": "2.0", "id": id, "method": "tools/call", "params": {
+            "name": "semantic_code_search", "arguments": { "query": "helper_1" } } }),
+        );
+        let out = rpc_response(&mut lines, id);
+        let text = out["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap_or_default();
+        (out["result"]["isError"] == true, text.to_string())
+    };
+    wait_until(
+        "the relay to find helper_1",
+        Duration::from_secs(30),
+        || {
+            let (is_error, text) = search(2);
+            !is_error && text.contains("pub fn helper_1")
+        },
+    );
+
+    let (ok, text) = run(&["disable"]);
+    assert!(ok, "{text}");
+    assert!(text.contains("stopped the daemon"), "{text}");
+    assert!(client(&home).is_none());
+
+    let (ok, text) = run(&["search", "helper_1"]);
+    assert!(!ok && text.contains("lode enable"), "{text}");
+    let (ok, text) = run(&["serve", "--on-demand"]);
+    assert!(!ok && text.contains("lode enable"), "{text}");
+    let (is_error, text) = search(3);
+    assert!(is_error && text.contains("Use a text search"), "{text}");
+    let mut hook = lode(&home)
+        .args(["hook", "session-start"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    writeln!(hook.stdin.take().unwrap(), "{}", json!({ "cwd": root })).unwrap();
+    let out = hook.wait_with_output().unwrap();
+    assert!(out.status.success() && out.stdout.is_empty(), "{out:?}");
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(client(&home).is_none(), "a daemon started while disabled");
+
+    // The same relay starts the daemon again once enabled.
+    let (ok, text) = run(&["enable"]);
+    assert!(ok && text.contains("enabled lodestone"), "{text}");
+    let (is_error, text) = search(4);
+    assert!(!is_error && text.contains("pub fn helper_1"), "{text}");
+    drop(send);
+    drop(stdin);
+    assert!(relay.wait().unwrap().success());
+    assert!(run(&["stop"]).0);
+    let (ok, text) = run(&["enable"]);
+    assert!(ok && text.contains("not disabled"), "{text}");
+}
+
 /// `lode upgrade --force` in an install the lodestone installer made (a sandboxed receipt and
 /// prefix), with a daemon running from the same binary: the latest release's installer replaces
 /// the binary, and the daemon is stopped.
