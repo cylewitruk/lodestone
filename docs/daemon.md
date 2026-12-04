@@ -16,7 +16,7 @@ One daemon per user keeps the model loaded and serves every registered repositor
 - **Socket:** `~/.lodestone/daemon.sock` (mode `0600`), so only you can reach it. A lock file keeps
   it to one daemon.
 - **TCP:** off unless `port` is set (or `LODESTONE_PORT`, `lode serve --port N`). Windows always
-  uses TCP, on 4600 by default.
+  uses TCP, on 4600 by default, with the lock file `%TEMP%\lodestone-<port>.lock`.
 - **Log:** `~/.lodestone/daemon.log` when auto-started.
 
 ## Repositories and worktrees

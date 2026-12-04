@@ -488,6 +488,7 @@ pub async fn serve(config: Config, on_demand: bool) -> anyhow::Result<()> {
         }
     };
     let mut servers = tokio::task::JoinSet::new();
+    let lock = listeners.lock;
     #[cfg(unix)]
     let (unix, socket) = listeners.unix;
     #[cfg(unix)]
@@ -515,6 +516,7 @@ pub async fn serve(config: Config, on_demand: bool) -> anyhow::Result<()> {
     }
     #[cfg(unix)]
     drop(socket);
+    drop(lock);
     Ok(())
 }
 

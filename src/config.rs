@@ -608,10 +608,18 @@ impl Config {
         }
     }
 
-    /// The lock a daemon holds while it owns the socket.
+    /// The lock a daemon holds while it owns the endpoint, from bind until it exits.
     #[cfg(unix)]
     pub fn lock_path(&self) -> PathBuf {
         self.socket_path().with_extension("lock")
+    }
+
+    /// The lock a daemon holds while it owns the endpoint, from bind until it exits. Keyed by
+    /// port, as the endpoint is, so it is found whatever the data directory.
+    #[cfg(not(unix))]
+    pub fn lock_path(&self) -> PathBuf {
+        let Endpoint::Tcp(port) = self.endpoint();
+        std::env::temp_dir().join(format!("lodestone-{port}.lock"))
     }
 
     #[cfg(unix)]
