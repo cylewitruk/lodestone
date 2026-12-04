@@ -4,6 +4,26 @@ User-facing changes per release. Measurements and design decisions are in
 [docs/decision-log.md](docs/decision-log.md).
 
 ## [Unreleased]
+## [0.1.5](https://github.com/cylewitruk/lodestone/compare/v0.1.4...v0.1.5) - 2026-12-04
+
+### ✨ Added
+
+- *(cli)* add lode disable and lode enable to keep the daemon stopped ([#64](https://github.com/cylewitruk/lodestone/pull/64))
+- *(daemon)* limit concurrent full indexing passes with max_concurrent_indexing ([#63](https://github.com/cylewitruk/lodestone/pull/63))
+- *(index)* index long and file-level docs as passages grouped with their owner ([#60](https://github.com/cylewitruk/lodestone/pull/60))
+- *(cli)* add lode doctor ([#58](https://github.com/cylewitruk/lodestone/pull/58))
+- *(graph)* add JS, Go, Python, Maven, Gradle and .NET build graph providers ([#57](https://github.com/cylewitruk/lodestone/pull/57))
+- *(transcripts)* read Antigravity transcripts in lode transcript-stats ([#54](https://github.com/cylewitruk/lodestone/pull/54))
+
+### 🐛 Fixed
+
+- *(client)* wait on the daemon's lock on every platform and bound the shutdown request ([#65](https://github.com/cylewitruk/lodestone/pull/65))
+- *(index)* insert vectors serially and rebuild once at the end of full re-chunks ([#62](https://github.com/cylewitruk/lodestone/pull/62))
+- *(index)* rebuild vector indexes after heavy in-place churn ([#59](https://github.com/cylewitruk/lodestone/pull/59))
+
+### ⚡ Performance
+
+- *(index)* insert vectors in parallel, bounded by the index's thread slots ([#61](https://github.com/cylewitruk/lodestone/pull/61))
 ## [0.1.4](https://github.com/cylewitruk/lodestone/compare/v0.1.3...v0.1.4) - 2026-11-26
 
 ### ✨ Added
