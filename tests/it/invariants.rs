@@ -722,6 +722,15 @@ fn doc_engine(data: &Path, doc_vectors: bool) -> Engine {
 
 /// Names ranked by the doc-vector list alone (code-vector weight 0).
 fn doc_only_names(w: &lodestone::index::WorktreeIndex, query: &str) -> Vec<String> {
+    doc_only_names_with(w, query, &Filters::default())
+}
+
+/// [`doc_only_names`] under `filters`.
+fn doc_only_names_with(
+    w: &lodestone::index::WorktreeIndex,
+    query: &str,
+    filters: &Filters,
+) -> Vec<String> {
     let q = hash_embedder()
         .embed(&[query], InputKind::Query)
         .unwrap()
@@ -739,7 +748,7 @@ fn doc_only_names(w: &lodestone::index::WorktreeIndex, query: &str) -> Vec<Strin
             query,
             query_vector: Some(&q),
             sentence_vectors: &[],
-            filters: &Filters::default(),
+            filters,
             top_k: 8,
             config: &config,
         },
@@ -784,6 +793,15 @@ fn doc_vectors_follow_documented_items() {
     let names = doc_only_names(&w, "copy a directory tree recursively");
     assert_eq!(names[0], "copy_dir_all");
     assert!(!names.iter().any(|n| n == "main"));
+    let code_only = Filters {
+        code_only: true,
+        ..Filters::default()
+    };
+    assert_eq!(
+        doc_only_names_with(&w, "copy a directory tree recursively", &code_only),
+        Vec::<String>::new(),
+        "code-only searches leave the doc list out"
+    );
     // Without a reranker the engine searches code vectors only, so undocumented items match.
     assert!(
         search(&e, &root, "fn main")
@@ -2716,6 +2734,92 @@ fn passages_are_found_and_grouped_with_their_owner() {
     assert_eq!(file.results[0].kind, "module");
     assert_eq!(file.results[0].name, "download");
     assert_eq!(file.results[0].passage.as_ref().map(|p| p.line), Some(1));
+
+    // Code-only searches never match through a passage.
+    for q in ["quokkaxyl", "replication", "zebrafinch"] {
+        let resp = e
+            .search(&SearchRequest {
+                query: q.into(),
+                repo: Some(root.to_string_lossy().to_string()),
+                top_k: 8,
+                code_only: true,
+                ..Default::default()
+            })
+            .unwrap();
+        assert!(
+            resp.results.iter().all(|r| r.passage.is_none()),
+            "{q}: {resp:#?}"
+        );
+        assert!(
+            !resp.results.iter().any(|r| r.name == "download"),
+            "{q}: {resp:#?}"
+        );
+    }
+}
+
+/// A code-only search ranks code vectors alone, even where passages would fill every candidate:
+/// the definition a passage belongs to keeps its code's similarity.
+#[test]
+fn code_only_similarities_come_from_code() {
+    let root = tempdir();
+    let mut doc = String::new();
+    for i in 0..60 {
+        doc.push_str(&format!(
+            "/// Pelican ledger entry {i} settles the harbour toll.\n"
+        ));
+    }
+    write(
+        &root,
+        "src/lib.rs",
+        &format!("{doc}pub fn settle() {{\n    let toll = 3;\n}}\n"),
+    );
+    let data = tempdir();
+    let mut config = Config {
+        data_dir: Some(data.to_path_buf()),
+        ..Config::default()
+    };
+    config.rerank.enabled = false;
+    config.search.candidates = 1;
+    let e = Engine::with_embedder(config, Arc::new(hash_embedder())).unwrap();
+    let w = e.register(&root).unwrap();
+    e.index_blocking(&w, IndexOptions::default()).unwrap();
+
+    let query = "Pelican ledger entry 7 settles the harbour toll.";
+    let request = |code_only| SearchRequest {
+        query: query.into(),
+        repo: Some(root.to_string_lossy().to_string()),
+        top_k: 1,
+        code_only,
+        ..Default::default()
+    };
+    let all = e.search(&request(false)).unwrap();
+    let top = &all.results[0];
+    assert_eq!(top.name, "settle", "{all:#?}");
+    assert!(top.passage.is_some(), "{all:#?}");
+
+    let code = e.search(&request(true)).unwrap();
+    let top = &code.results[0];
+    assert_eq!(
+        (top.name.as_str(), &top.passage),
+        ("settle", &None),
+        "{code:#?}"
+    );
+    let code_vector = w
+        .snapshot()
+        .items
+        .values()
+        .find(|r| r.item.name == "settle" && r.item.passage().is_none())
+        .map(|r| r.item.text.clone())
+        .unwrap();
+    let embed = |t: &str, kind| hash_embedder().embed(&[t], kind).unwrap().remove(0);
+    let (q, c) = (
+        embed(query, InputKind::Query),
+        embed(&code_vector, InputKind::Document),
+    );
+    let expected: f32 = q.iter().zip(&c).map(|(a, b)| a * b).sum();
+    let got = top.similarity.unwrap();
+    assert!((got - expected).abs() < 1e-3, "{got} vs code {expected}");
+    assert!(got < all.results[0].similarity.unwrap());
 }
 
 /// Counts document embed calls in flight at once, each held for `delay` and while `hold` is set.

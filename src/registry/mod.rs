@@ -880,6 +880,7 @@ impl Engine {
             language: req.language.clone(),
             kinds: req.kinds.clone(),
             include_tests: req.include_tests,
+            code_only: req.code_only,
         };
         let top_k = req.top_k.clamp(1, 50);
         let reranker = self.reranker();
