@@ -244,20 +244,6 @@ impl Store {
         Ok(())
     }
 
-    /// The repository the shell searches of tool call `call` in transcript `file` counted towards.
-    pub fn searches_repo(&self, file: &str, call: &str) -> anyhow::Result<Option<String>> {
-        let repo = self
-            .conn
-            .query_row(
-                "SELECT repo FROM calls WHERE file = ?1 AND kind = 'grep' AND repo IS NOT NULL
-                     AND substr(id, 1, length(?2)) = ?2 ORDER BY id LIMIT 1",
-                params![file, format!("{call}:g")],
-                |r| r.get(0),
-            )
-            .optional()?;
-        Ok(repo)
-    }
-
     /// Records a lodestone search's result; other calls' results are not kept.
     pub fn finish_call(
         &self,

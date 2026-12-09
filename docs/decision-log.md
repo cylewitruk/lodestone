@@ -301,8 +301,7 @@ Measured with an earlier model (CodeRankEmbed, no reranker), still the reference
 ## Agent integration
 
 **Current:** `lode install` adds a skill, the MCP server and reminder hooks (SessionStart,
-UserPromptSubmit and SubagentStart for Claude Code; SessionStart for Codex), plus a PreToolUse
-nudge on Claude's shell commands. The reminder leads with general advice to find and reuse
+UserPromptSubmit and SubagentStart for Claude Code; SessionStart for Codex). The reminder leads with general advice to find and reuse
 existing code, then points at lodestone, and fires only when a daemon serves the session's
 repository (or folder).
 
@@ -349,13 +348,15 @@ Why it is shaped this way (Sonnet, stacks-core, 624 runs unless noted):
   `.claude/skills/`. Codex's auto-approver denied lodestone calls, so install sets
   `default_tools_approval_mode = "approve"`, editing `config.toml` directly because
   `codex mcp add` can't.
-- **A nudge at the grep:** with the tools loaded and every session and subagent reminded, Claude
-  still made about one search per 120 tree greps; a reminder at session start is far from the
-  moment it greps. `lode hook pre-tool-use` adds one line pointing at `semantic_code_search`
-  when a shell command searches a served tree for three or more alternative names, and is silent
-  otherwise. It never blocks: an older `lode` answers an unknown hook with exit status 2, which
-  Claude Code reads as "block the call", so the installed command ends in `|| true` and `lode
-  hook` exits 0 for hooks it doesn't know, with no daemon, or when the daemon is slow (0.1 s).
+- **The grep nudge was removed:** a Claude `PreToolUse` hook added a line pointing at
+  `semantic_code_search` when a shell command searched a served tree for three or more
+  alternatives. Over two weeks of real sessions (2026-11-24 to 12-08), 7% of 769 nudges were
+  followed by a lodestone search within three tool calls, against 0.7% of other greps. But
+  nudged greps come in exploratory phases where a search is likelier anyway, and searches per
+  100 greps (0.7 before, 1.3 and 0.9 after) showed no sustained lift attributable to it. It ran on every shell command, fired
+  on string and path scans, and grew a shell and regex heuristic to maintain. Install and
+  uninstall remove it. A current `lode` exits 0 for hooks it doesn't know, so a leftover
+  `lode hook pre-tool-use` that runs it adds nothing.
 - **Install touches only its own hooks:** `lode install` and `uninstall` replace only the hook
   command they wrote (or one written from another path to `lode`), so a user's hook that runs
   `lode` stays.
@@ -370,7 +371,7 @@ Why it is shaped this way (Sonnet, stacks-core, 624 runs unless noted):
   when named as `repo`: attributing by the session's starting directory missed most Codex work,
   which happens in Codex worktrees. Calls outside every registered repository are dropped; in one
   session about 890 of 990 shell greps ran over scratch data.
-- Shell commands are read by `shell::analyse`, shared with the nudge: the first pipeline stages,
+- Shell commands are read by `shell::analyse`: the first pipeline stages,
   following `cd` and `NAME=value`, for searches and file reads. A grep counts only when it
   searches files; about a quarter of the commands counted before only filtered build or test
   output. Shell reads (`cat`, `sed -n`, `head`) count as reads: Claude made 875 of them against
