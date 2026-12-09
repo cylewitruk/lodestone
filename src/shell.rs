@@ -10,12 +10,6 @@ use std::path::{Path, PathBuf};
 pub struct Search {
     /// Where it searched: its first path argument, else the directory it ran in, when known.
     pub target: Option<PathBuf>,
-    /// Whether it searched a directory tree rather than named files.
-    pub tree: bool,
-    /// Alternatives in its pattern (`a|b|c` is three).
-    pub alternatives: usize,
-    /// Whether it searched a git revision rather than the files on disk.
-    pub revision: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -68,16 +62,11 @@ pub fn analyse(command: &str, cwd: Option<&Path>) -> Command {
                     dir = Some(d);
                 }
             }
-            name @ ("rg" | "grep" | "egrep" | "fgrep" | "ag" | "ack") => {
-                out.searches
-                    .push(search(args, !name.ends_with("grep"), dir.as_deref()));
+            "rg" | "grep" | "egrep" | "fgrep" | "ag" | "ack" => {
+                out.searches.push(search(args, dir.as_deref()));
             }
             "git" if args.first().is_some_and(|a| a == "grep") => {
-                let args = &args[1..];
-                out.searches.push(Search {
-                    revision: git_grep_revision(args, dir.as_deref()),
-                    ..search(args, true, dir.as_deref())
-                });
+                out.searches.push(search(&args[1..], dir.as_deref()));
             }
             "sed"
                 if args.iter().any(|a| a == "-n") && !args.iter().any(|a| a.starts_with("-i")) =>
@@ -105,22 +94,15 @@ pub fn analyse(command: &str, cwd: Option<&Path>) -> Command {
     out
 }
 
-/// The search `args` describe; `tree` when the program searches directories by default. It does
-/// not search a tree when every path it names is an existing file.
-fn search(args: &[String], tree: bool, dir: Option<&Path>) -> Search {
-    let recursive = args.iter().any(|a| {
-        a == "--recursive"
-            || a.starts_with("--include")
-            || (a.starts_with('-') && !a.starts_with("--") && a.contains(['r', 'R']))
-    });
+/// The search `args` describe, run in `dir`.
+fn search(args: &[String], dir: Option<&Path>) -> Search {
     let named = args
         .windows(2)
-        .find(|w| w[0] == "--regexp" || (is_short(&w[0]) && w[0].ends_with('e')))
-        .map(|w| w[1].as_str());
-    let mut operands = operands(args, VALUE_SHORT_FLAGS);
-    let pattern = named.or_else(|| operands.next()).unwrap_or_default();
-    let paths: Vec<Option<PathBuf>> = operands
-        .map(|p| {
+        .any(|w| w[0] == "--regexp" || (is_short(&w[0]) && w[0].ends_with('e')));
+    // The pattern is the first operand unless a flag named it.
+    let target = operands(args, VALUE_SHORT_FLAGS)
+        .skip(usize::from(!named))
+        .find_map(|p| {
             // A glob searches the directory it is in.
             let literal = p.split(['*', '?', '[', '{']).next().unwrap_or_default();
             let path = if literal.len() == p.len() {
@@ -129,42 +111,9 @@ fn search(args: &[String], tree: bool, dir: Option<&Path>) -> Search {
                 literal.rsplit_once('/').map_or("", |(d, _)| d)
             };
             (!path.is_empty()).then(|| resolve(path, dir)).flatten()
-        })
-        .collect();
-    let named_files = !paths.is_empty()
-        && paths
-            .iter()
-            .all(|p| p.as_ref().is_some_and(|p| p.is_file()));
+        });
     Search {
-        target: paths
-            .into_iter()
-            .flatten()
-            .next()
-            .or_else(|| dir.map(Path::to_path_buf)),
-        tree: (tree || recursive) && !named_files,
-        alternatives: pattern.matches('|').count() + 1,
-        revision: false,
-    }
-}
-
-/// Whether `git grep` `args` name a revision to search (`git grep foo main -- src`). Before `--`,
-/// every operand after the pattern is one; without `--`, git takes an operand that is no path in
-/// `dir` as one. Pathspec globs and magic (`'*.rs'`, `:!vendor`) are paths.
-fn git_grep_revision(args: &[String], dir: Option<&Path>) -> bool {
-    let separator = args.iter().position(|a| a == "--");
-    let before = &args[..separator.unwrap_or(args.len())];
-    let named = before
-        .iter()
-        .any(|a| a.starts_with("--regexp") || (is_short(a) && a.ends_with('e')));
-    let mut trees = operands(before, VALUE_SHORT_FLAGS).skip(usize::from(!named));
-    match (separator, dir) {
-        (Some(_), _) => trees.next().is_some(),
-        (None, Some(_)) => trees.any(|t| {
-            !t.starts_with(':')
-                && !t.contains(['*', '?', '['])
-                && resolve(t, dir).is_some_and(|p| !p.exists())
-        }),
-        (None, None) => false,
+        target: target.or_else(|| dir.map(Path::to_path_buf)),
     }
 }
 
@@ -406,49 +355,10 @@ mod tests {
     }
 
     #[test]
-    fn search_shape() {
-        let s = &run(r#"grep -rn 'def observe\|def snapshot\|"labels"' service"#).searches[0];
-        assert_eq!((s.tree, s.alternatives), (true, 3));
-        let s = &run("grep -n 'def \\|class ' service/a.py service/b.py").searches[0];
-        assert_eq!((s.tree, s.alternatives), (false, 2));
-        let s = &run("rg -t py -e 'a|b|c|d'").searches[0];
-        assert_eq!((s.tree, s.alternatives), (true, 4));
-        assert!(run("grep --include='*.py' foo .").searches[0].tree);
-    }
-
-    #[test]
-    fn named_files_are_not_a_tree() {
-        let dir = crate::testutil::tempdir();
-        std::fs::create_dir_all(dir.join("src")).unwrap();
-        std::fs::write(dir.join("src/lib.rs"), "").unwrap();
-        let tree = |c: &str| analyse(c, Some(&dir)).searches[0].tree;
-        assert!(!tree("rg 'a|b|c' src/lib.rs"));
-        assert!(!tree("grep -rn 'a|b|c' src/lib.rs"));
-        assert!(tree("rg 'a|b|c' src/lib.rs src"));
-        assert!(tree("rg 'a|b|c' src/missing.rs"));
-        assert!(tree("rg 'a|b|c'"));
-    }
-
-    #[test]
-    fn git_grep_over_a_revision() {
-        let dir = crate::testutil::tempdir();
-        std::fs::create_dir_all(dir.join("src")).unwrap();
-        let revision = |c: &str| analyse(c, Some(&dir)).searches[0].revision;
-        assert!(revision("git grep -n -E 'a|b' upstream/main -- src"));
-        assert!(revision("M=upstream/main; git grep -n foo $M -- src"));
-        assert!(revision("git grep foo HEAD~2"));
-        assert!(revision("git grep -e foo -e bar v1.0"));
-        assert!(!revision("git grep -n foo -- src missing"));
-        assert!(!revision("git grep -n foo src '*.rs' ':!vendor'"));
-        assert!(!revision("git grep --cached foo"));
-        assert!(!revision("grep -rn foo missing"));
-        assert!(!analyse("git grep foo HEAD", None).searches[0].revision);
-    }
-
-    #[test]
     fn search_targets() {
         let path = |p: &str| Some(PathBuf::from(p));
         assert_eq!(targets("rg foo"), [path("/w")]);
+        assert_eq!(targets("rg -n -e foo src"), [path("/w/src")]);
         assert_eq!(targets("cd /r/x && grep -rn foo src"), [path("/r/x/src")]);
         assert_eq!(targets("grep -n foo src/*.py"), [path("/w/src")]);
         assert_eq!(

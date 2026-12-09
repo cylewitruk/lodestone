@@ -44,17 +44,24 @@ impl Harness {
     }
 
     /// The hooks that add the reminder. Claude Code in the desktop app skips SessionStart hooks
-    /// at startup, so Claude also gets the first-prompt hook; its subagents get their own, and
-    /// its shell commands the nudge.
+    /// at startup, so Claude also gets the first-prompt hook, and its subagents get their own.
     fn hook_events(self) -> &'static [HookEvent] {
         match self {
             Harness::Claude => &[
                 HookEvent::SessionStart,
                 HookEvent::UserPromptSubmit,
                 HookEvent::SubagentStart,
-                HookEvent::PreToolUse,
             ],
             Harness::Codex | Harness::Antigravity => &[HookEvent::SessionStart],
+        }
+    }
+
+    /// Hooks an older install added and lodestone no longer installs: install and uninstall
+    /// remove them.
+    fn retired_hook_events(self) -> &'static [HookEvent] {
+        match self {
+            Harness::Claude => &[HookEvent::PreToolUse],
+            Harness::Codex | Harness::Antigravity => &[],
         }
     }
 }
@@ -333,6 +340,13 @@ fn harness_steps(h: Harness, t: &Target, add: bool) -> Vec<Step> {
             }));
         }
     }
+    let retired = h.retired_hook_events().iter().map(|&event| Step::Hook {
+        path: t.hooks_file(h),
+        event,
+        command: t.hook_command(h, event),
+        add: false,
+    });
+    steps.extend(retired.filter(finds_ours));
     steps
 }
 
@@ -480,6 +494,10 @@ fn states(step: &Step) -> Vec<(String, State)> {
                 fs::symlink_metadata(link).is_ok(),
             ),
         )],
+        // A retired hook, there to remove.
+        Step::Hook {
+            event, add: false, ..
+        } => vec![(hook(*event), State::Outdated)],
         Step::Hook {
             path,
             event,
@@ -1147,6 +1165,21 @@ mod tests {
              [mcp_servers.other]\ncommand = \"o\"\n",
         )
         .unwrap();
+        // The retired grep nudge from an older install, next to a hook of the user's.
+        let settings = home.join(".claude/settings.json");
+        fs::create_dir_all(settings.parent().unwrap()).unwrap();
+        let own = json!({ "type": "command", "command": "./lint.sh" });
+        fs::write(
+            &settings,
+            json!({ "hooks": { "PreToolUse": [
+                { "matcher": "Bash", "hooks": [
+                    { "type": "command", "command": "'/old/lode' hook pre-tool-use || true" },
+                ] },
+                { "matcher": "Edit", "hooks": [own.clone()] },
+            ] } })
+            .to_string(),
+        )
+        .unwrap();
         let steps = install(&Harness::ALL, &t);
         let runs: Vec<String> = steps
             .iter()
@@ -1197,12 +1230,8 @@ mod tests {
             "'/opt/bin/lode' hook subagent-start"
         );
         assert_eq!(
-            read_json(&home.join(".claude/settings.json"))["hooks"]["PreToolUse"],
-            json!([{ "matcher": "Bash", "hooks": [{
-                "type": "command",
-                "command": "'/opt/bin/lode' hook pre-tool-use || true",
-                "timeout": HOOK_TIMEOUT_SECS,
-            }] }])
+            read_json(&settings)["hooks"]["PreToolUse"],
+            json!([{ "matcher": "Edit", "hooks": [own] }])
         );
 
         // Antigravity: a link to the shared skill, and a plugin with the server and hook.
@@ -1232,7 +1261,10 @@ mod tests {
         run_all(&uninstall(&[Harness::Claude], &t));
         assert!(skill.exists(), "Codex still reads the shared skill");
         assert!(fs::symlink_metadata(home.join(".claude/skills/lodestone")).is_err());
-        assert_eq!(read_json(&home.join(".claude/settings.json")), json!({}));
+        assert_eq!(
+            read_json(&settings),
+            json!({ "hooks": { "PreToolUse": [{ "matcher": "Edit", "hooks": [own] }] } })
+        );
         run_all(&uninstall(&Harness::ALL, &t));
         assert!(!skill.exists());
         assert!(fs::symlink_metadata(agy.join("skills/lodestone")).is_err());
@@ -1275,10 +1307,23 @@ mod tests {
                 "SessionStart hook",
                 "UserPromptSubmit hook",
                 "SubagentStart hook",
-                "PreToolUse hook",
                 "MCP server",
             ]
         );
+
+        // A retired hook left by an older install is outdated until an install removes it.
+        let settings = home.join(".claude/settings.json");
+        let mut doc = read_json(&settings);
+        doc["hooks"]["PreToolUse"] = json!([{ "matcher": "Bash", "hooks": [
+            { "type": "command", "command": "'/opt/bin/lode' hook pre-tool-use || true" },
+        ] }]);
+        fs::write(&settings, doc.to_string()).unwrap();
+        assert!(
+            installed(Harness::Claude, &t).contains(&("PreToolUse hook".into(), State::Outdated))
+        );
+        run_all(&install(&[Harness::Claude], &t));
+        assert_eq!(read_json(&settings)["hooks"]["PreToolUse"], Value::Null);
+        assert!(states(Harness::Claude).iter().all(|s| *s == State::Current));
 
         // Installed by another `lode`: lodestone's, but not this binary's.
         let moved = Target {
