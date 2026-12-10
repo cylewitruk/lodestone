@@ -4,6 +4,17 @@ User-facing changes per release. Measurements and design decisions are in
 [docs/decision-log.md](docs/decision-log.md).
 
 ## [Unreleased]
+## [0.1.6](https://github.com/cylewitruk/lodestone/compare/v0.1.5...v0.1.6) - 2026-12-10
+
+### ✨ Added
+
+- *(mcp)* add --dir to name the session's directory when the client sends no roots ([#69](https://github.com/cylewitruk/lodestone/pull/69))
+- *(agents)* follow CLAUDE_CONFIG_DIR and CODEX_HOME at user scope ([#68](https://github.com/cylewitruk/lodestone/pull/68))
+
+### 🐛 Fixed
+
+- *(mcp)* keep a call's locality across the roots round trip ([#73](https://github.com/cylewitruk/lodestone/pull/73))
+- *(mcp)* fall back to --dir when no client root is a registered worktree ([#72](https://github.com/cylewitruk/lodestone/pull/72))
 ## [0.1.5](https://github.com/cylewitruk/lodestone/compare/v0.1.4...v0.1.5) - 2026-12-09
 
 ### ✨ Added
