@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use anyhow::Context;
 use clap::{Parser, Subcommand};
 
-use lodestone::agents::{self, Harness, HookEvent, Scope, Target};
+use lodestone::agents::{self, Harness, HookEvent, Scope, Target, UserDirs};
 use lodestone::api::types::{
     DEFAULT_TOP_K, IndexRequest, RegisterRequest, SearchRequest, StatusOverview, StatusReport,
     UnregisterRequest,
@@ -588,7 +588,7 @@ fn run(cli: Cli, mut config: Config) -> anyhow::Result<()> {
                 config,
                 config_path: cli.config,
                 cwd: std::env::current_dir()?,
-                home: dirs::home_dir().context("no home directory")?,
+                home: UserDirs::from_env().context("no home directory")?,
                 exe: client::lode_exe()?,
             };
             let report = Doctor::run(&doctor::checks(&setup));
@@ -749,7 +749,7 @@ fn harness_command(config: &Config, args: HarnessArgs, add: bool) -> anyhow::Res
     };
     let target = Target {
         scope: args.scope,
-        home: dirs::home_dir().context("no home directory")?,
+        home: UserDirs::from_env().context("no home directory")?,
         project,
         exe: std::env::current_exe()?,
     };
