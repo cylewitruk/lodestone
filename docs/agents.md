@@ -125,7 +125,9 @@ carry `line`, `line_end`, `name_line` and `name_column`.
   `default_tools_approval_mode = "approve"`. When the daemon serving them has said its embeddings
   are local, tool descriptions say nothing leaves the machine; until then they say nothing about
   it, and the harness is told when the list changes. Calls made under that promise are refused
-  by a daemon whose embeddings are remote (one started since with another config).
+  by a daemon whose embeddings are remote (one started since with another config). A call that
+  first asks for the client's roots keeps its promise through the `requestState` the client
+  echoes back; a client that does not echo it gets the tools' current listing instead.
 - **Reminders:** `lode hook session-start` reminds the agent in a registered repository (or names
   the ones in the folder) and starts the daemon early. Hooks keep a marker per session in
   `~/.lodestone/hook-sessions/`.
