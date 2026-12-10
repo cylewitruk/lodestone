@@ -19,6 +19,10 @@ What it installs:
 | Reminder hooks | `~/.claude/settings.json` / `~/.codex/hooks.json` | `.claude/settings.json` / `.codex/hooks.json` |
 | Antigravity plugin (MCP server and hook) | `~/.gemini/config/plugins/lodestone/` | `.agents/plugins/lodestone/` |
 
+At user scope, `~` is `$HOME`; `CLAUDE_CONFIG_DIR` and `CODEX_HOME`, when set, replace
+`~/.claude` and `~/.codex` (Claude Code's `.claude.json` then lives in `CLAUDE_CONFIG_DIR`).
+`lode doctor` and `lode transcript-stats` follow the same variables.
+
 Antigravity takes a repository's MCP servers only from a plugin, so its server and `SessionStart`
 hook come in one at both scopes. It names the server `lodestone_lodestone`: allow its tools with
 `mcp(lodestone_lodestone/*)` (headless `agy -p` denies MCP calls without a rule).

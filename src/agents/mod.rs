@@ -10,8 +10,8 @@ use std::path::{Path, PathBuf};
 use serde_json::json;
 
 pub use install::{
-    Harness, Scope, State, Step, Target, apply, check, find_program, has_lodestone, install,
-    installed, uninstall,
+    Harness, Scope, State, Step, Target, UserDirs, apply, check, find_program, has_lodestone,
+    install, installed, uninstall,
 };
 pub use relay::run as run_relay;
 

@@ -74,10 +74,70 @@ pub enum Scope {
     Project,
 }
 
+/// Where the harnesses keep user config: under `$HOME`, unless `CLAUDE_CONFIG_DIR` or
+/// `CODEX_HOME` moves Claude Code's or Codex's.
+#[derive(Clone, Debug)]
+pub struct UserDirs {
+    pub home: PathBuf,
+    /// `CLAUDE_CONFIG_DIR`, in place of `~/.claude` and `~/.claude.json`'s directory.
+    pub claude_config_dir: Option<PathBuf>,
+    /// `CODEX_HOME`, in place of `~/.codex`.
+    pub codex_home: Option<PathBuf>,
+}
+
+impl UserDirs {
+    /// The defaults under `home`.
+    pub fn under(home: PathBuf) -> Self {
+        Self {
+            home,
+            claude_config_dir: None,
+            codex_home: None,
+        }
+    }
+
+    /// This process's: the home directory, and the harnesses' variables where set.
+    pub fn from_env() -> Option<Self> {
+        let var = |name| {
+            std::env::var_os(name)
+                .filter(|v| !v.is_empty())
+                .map(PathBuf::from)
+        };
+        Some(Self {
+            home: dirs::home_dir()?,
+            claude_config_dir: var("CLAUDE_CONFIG_DIR"),
+            codex_home: var("CODEX_HOME"),
+        })
+    }
+
+    pub fn claude(&self) -> PathBuf {
+        self.claude_config_dir
+            .clone()
+            .unwrap_or_else(|| self.home.join(".claude"))
+    }
+
+    /// Claude Code's global config, where `claude mcp add --scope user` puts MCP servers.
+    pub fn claude_json(&self) -> PathBuf {
+        self.claude_config_dir
+            .as_ref()
+            .unwrap_or(&self.home)
+            .join(".claude.json")
+    }
+
+    pub fn codex(&self) -> PathBuf {
+        self.codex_home
+            .clone()
+            .unwrap_or_else(|| self.home.join(".codex"))
+    }
+
+    pub fn gemini(&self) -> PathBuf {
+        self.home.join(".gemini")
+    }
+}
+
 /// Where and what to install.
 pub struct Target {
     pub scope: Scope,
-    pub home: PathBuf,
+    pub home: UserDirs,
     /// Repository root, for `Scope::Project`.
     pub project: PathBuf,
     /// The `lode` binary user-level config runs.
@@ -87,7 +147,7 @@ pub struct Target {
 impl Target {
     fn base(&self) -> &Path {
         match self.scope {
-            Scope::User => &self.home,
+            Scope::User => &self.home.home,
             Scope::Project => &self.project,
         }
     }
@@ -103,11 +163,11 @@ impl Target {
     fn skill_link(&self, h: Harness) -> Option<(PathBuf, PathBuf)> {
         match (h, self.scope) {
             (Harness::Claude, Scope::User) => Some((
-                self.base().join(".claude/skills").join(NAME),
+                self.claude_dir().join("skills").join(NAME),
                 self.skill_dir(),
             )),
             (Harness::Claude, Scope::Project) => Some((
-                self.base().join(".claude/skills").join(NAME),
+                self.claude_dir().join("skills").join(NAME),
                 Path::new("..")
                     .join("..")
                     .join(".agents")
@@ -122,14 +182,30 @@ impl Target {
         }
     }
 
+    /// Claude Code's config directory: `~/.claude` (or `CLAUDE_CONFIG_DIR`), `<repo>/.claude`.
+    fn claude_dir(&self) -> PathBuf {
+        match self.scope {
+            Scope::User => self.home.claude(),
+            Scope::Project => self.project.join(".claude"),
+        }
+    }
+
+    /// Codex's config directory: `~/.codex` (or `CODEX_HOME`), `<repo>/.codex`.
+    fn codex_dir(&self) -> PathBuf {
+        match self.scope {
+            Scope::User => self.home.codex(),
+            Scope::Project => self.project.join(".codex"),
+        }
+    }
+
     fn codex_config(&self) -> PathBuf {
-        self.base().join(".codex/config.toml")
+        self.codex_dir().join("config.toml")
     }
 
     /// Where Antigravity discovers customizations: `~/.gemini/config`, `<repo>/.agents`.
     fn antigravity_root(&self) -> PathBuf {
         match self.scope {
-            Scope::User => self.home.join(".gemini").join("config"),
+            Scope::User => self.home.gemini().join("config"),
             Scope::Project => self.project.join(".agents"),
         }
     }
@@ -142,8 +218,8 @@ impl Target {
     /// The JSON file holding `h`'s hooks.
     fn hooks_file(&self, h: Harness) -> PathBuf {
         match h {
-            Harness::Claude => self.base().join(".claude/settings.json"),
-            Harness::Codex => self.base().join(".codex/hooks.json"),
+            Harness::Claude => self.claude_dir().join("settings.json"),
+            Harness::Codex => self.codex_dir().join("hooks.json"),
             Harness::Antigravity => self.antigravity_plugin().join("hooks.json"),
         }
     }
@@ -458,11 +534,11 @@ pub enum State {
 
 /// The pieces [`install`] adds for `h` at `t` (the skill, its link, the MCP server and each
 /// hook), each with its state. Reads only files: Claude Code's user-scope MCP server from
-/// `~/.claude.json`, where `claude mcp add` puts it.
+/// [`UserDirs::claude_json`], where `claude mcp add` puts it.
 pub fn installed(h: Harness, t: &Target) -> Vec<(String, State)> {
     let mut pieces: Vec<(String, State)> = install(&[h], t).iter().flat_map(states).collect();
     if (h, t.scope) == (Harness::Claude, Scope::User) {
-        let doc = parsed_json(&t.home.join(".claude.json"));
+        let doc = parsed_json(&t.home.claude_json());
         pieces.push((
             MCP_SERVER.into(),
             server_state(&doc["mcpServers"][NAME], &t.program()),
@@ -1132,7 +1208,7 @@ mod tests {
     fn target(scope: Scope, root: &Path) -> Target {
         Target {
             scope,
-            home: root.join("home"),
+            home: UserDirs::under(root.join("home")),
             project: root.join("repo"),
             exe: PathBuf::from("/opt/bin/lode"),
         }
@@ -1149,6 +1225,45 @@ mod tests {
 
     fn read_json(p: &Path) -> Value {
         serde_json::from_str(&fs::read_to_string(p).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn user_install_follows_moved_config_dirs() {
+        let root = tempdir();
+        let home = root.join("home");
+        let (claude, codex) = (root.join("claude"), root.join("codex"));
+        let t = Target {
+            home: UserDirs {
+                claude_config_dir: Some(claude.clone()),
+                codex_home: Some(codex.clone()),
+                ..UserDirs::under(home.clone())
+            },
+            ..target(Scope::User, &root)
+        };
+        run_all(&install(&Harness::ALL, &t));
+        for file in [
+            claude.join("settings.json"),
+            claude.join("skills/lodestone/SKILL.md"),
+            codex.join("config.toml"),
+            codex.join("hooks.json"),
+            home.join(".agents/skills/lodestone/SKILL.md"),
+            home.join(".gemini/config/plugins/lodestone/hooks.json"),
+        ] {
+            assert!(file.exists(), "{}", file.display());
+        }
+        assert!(!home.join(".claude").exists());
+        assert!(!home.join(".codex").exists());
+
+        // `claude mcp add` writes the server to the moved directory's `.claude.json`.
+        let server = json!({ "mcpServers": { "lodestone": {
+            "type": "stdio", "command": "/opt/bin/lode", "args": ["mcp"],
+        } } });
+        fs::write(claude.join(".claude.json"), server.to_string()).unwrap();
+        assert!(
+            installed(Harness::Claude, &t)
+                .iter()
+                .all(|(_, s)| *s == State::Current)
+        );
     }
 
     #[test]
