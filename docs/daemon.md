@@ -67,7 +67,7 @@ If the watcher fails, lodestone rescans every 60 s and says so in `lode status`.
 | `lode serve [--port N]` | run the daemon in the foreground, always on; `--port` adds TCP |
 | `lode stop` | stop the daemon gracefully |
 | `lode disable` / `lode enable` | stop the daemon and keep it from starting / let it start again |
-| `lode mcp [--dir path]` | MCP server over stdio; starts the daemon on demand. `--dir`: the session's directory when the client names no workspace roots |
+| `lode mcp [--dir path]` | MCP server over stdio; starts the daemon on demand. `--dir`: the session's directory when no client workspace root is in a registered worktree |
 | `lode register [path]` | add, watch and index a worktree (default: the current checkout) |
 | `lode unregister [name\|path]` | unregister a worktree and delete its index (alias `rm`; default: the current one) |
 | `lode index [path] [--force]` | re-index a registered worktree (incremental unless `--force`) |

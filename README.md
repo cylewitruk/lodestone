@@ -94,7 +94,7 @@ lode install --scope project       # files to commit in this repository instead
 | Claude Code | `lode install --client claude` | at project scope, approve the `.mcp.json` server |
 | Codex | `lode install --client codex` | trust the hook (`/hooks`); at project scope, trust the project |
 | Antigravity | `lode install --client agy` | headless `agy -p`: allow `mcp(lodestone_lodestone/*)` |
-| Any other MCP client | add `lode mcp` as a stdio server | started outside the repository with no workspace roots: `lode mcp --dir <repo>` |
+| Any other MCP client | add `lode mcp` as a stdio server | started outside the repository: `lode mcp --dir <repo>` |
 
 At user scope, `lode install` writes under `$HOME`, or under `CLAUDE_CONFIG_DIR` and `CODEX_HOME`
 when set.
