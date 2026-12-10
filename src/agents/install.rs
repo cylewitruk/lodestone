@@ -18,6 +18,7 @@ use serde_json::{Map, Value, json};
 use toml_edit::{Array, DocumentMut, InlineTable, Item, Table, value};
 
 use super::{HookEvent, SKILL};
+use crate::registry;
 
 const NAME: &str = "lodestone";
 const HOOK_TIMEOUT_SECS: u64 = 10;
@@ -97,16 +98,26 @@ impl UserDirs {
 
     /// This process's: the home directory, and the harnesses' variables where set.
     pub fn from_env() -> Option<Self> {
+        dirs::home_dir().map(Self::with_env)
+    }
+
+    /// `home`, with the harnesses' variables where set.
+    pub fn with_env(home: PathBuf) -> Self {
         let var = |name| {
             std::env::var_os(name)
                 .filter(|v| !v.is_empty())
                 .map(PathBuf::from)
         };
-        Some(Self {
-            home: dirs::home_dir()?,
+        Self {
+            home,
             claude_config_dir: var("CLAUDE_CONFIG_DIR"),
             codex_home: var("CODEX_HOME"),
-        })
+        }
+    }
+
+    /// Whether a variable moves a harness's config away from its default under `home`.
+    fn moved(&self) -> bool {
+        self.claude_config_dir.is_some() || self.codex_home.is_some()
     }
 
     pub fn claude(&self) -> PathBuf {
@@ -115,12 +126,20 @@ impl UserDirs {
             .unwrap_or_else(|| self.home.join(".claude"))
     }
 
-    /// Claude Code's global config, where `claude mcp add --scope user` puts MCP servers.
+    /// Claude Code's global config, where `claude mcp add --scope user` puts MCP servers. In the
+    /// common cases as Claude Code picks it: a legacy `.config.json` in its config directory when
+    /// that is a non-empty file, or an empty one with no `.claude.json` beside it.
     pub fn claude_json(&self) -> PathBuf {
-        self.claude_config_dir
+        let current = self
+            .claude_config_dir
             .as_ref()
             .unwrap_or(&self.home)
-            .join(".claude.json")
+            .join(".claude.json");
+        let legacy = self.claude().join(".config.json");
+        match fs::metadata(&legacy) {
+            Ok(m) if m.is_file() && (m.len() > 0 || !current.exists()) => legacy,
+            _ => current,
+        }
     }
 
     pub fn codex(&self) -> PathBuf {
@@ -131,6 +150,15 @@ impl UserDirs {
 
     pub fn gemini(&self) -> PathBuf {
         self.home.join(".gemini")
+    }
+
+    /// The directory `h` keeps its user config in.
+    fn of(&self, h: Harness) -> PathBuf {
+        match h {
+            Harness::Claude => self.claude(),
+            Harness::Codex => self.codex(),
+            Harness::Antigravity => self.gemini(),
+        }
     }
 }
 
@@ -439,16 +467,33 @@ pub fn install(harnesses: &[Harness], t: &Target) -> Vec<Step> {
 }
 
 /// Steps that remove lodestone from each harness. The shared skill goes only when no other
-/// harness still has lodestone at this scope, since it reads the skill too.
+/// harness still has lodestone at this scope, since it reads the skill too; with a harness's
+/// config moved, nor while a harness's default config under the same home (other than one being
+/// removed) has lodestone.
 pub fn uninstall(harnesses: &[Harness], t: &Target) -> Vec<Step> {
     let mut steps = Vec::new();
     for &h in harnesses {
         steps.extend(harness_steps(h, t, false));
     }
+    let defaults = (t.scope == Scope::User && t.home.moved()).then(|| Target {
+        scope: t.scope,
+        home: UserDirs::under(t.home.home.clone()),
+        project: t.project.clone(),
+        exe: t.exe.clone(),
+    });
     let kept = Harness::ALL
         .into_iter()
         .filter(|h| !harnesses.contains(h))
-        .any(|h| has_lodestone(h, t));
+        .any(|h| has_lodestone(h, t))
+        || defaults.as_ref().is_some_and(|d| {
+            Harness::ALL
+                .into_iter()
+                .filter(|h| {
+                    !harnesses.contains(h)
+                        || registry::resolved(&d.home.of(*h)) != registry::resolved(&t.home.of(*h))
+                })
+                .any(|h| has_lodestone(h, d))
+        });
     if !kept {
         // The directory goes only once empty: anything else in it is the user's.
         steps.push(Step::Remove {
@@ -1264,6 +1309,57 @@ mod tests {
                 .iter()
                 .all(|(_, s)| *s == State::Current)
         );
+    }
+
+    #[test]
+    fn a_moved_config_keeps_the_skill_the_default_one_uses() {
+        let root = tempdir();
+        let default = target(Scope::User, &root);
+        let moved = Target {
+            home: UserDirs {
+                claude_config_dir: Some(root.join("claude")),
+                ..UserDirs::under(root.join("home"))
+            },
+            ..target(Scope::User, &root)
+        };
+        run_all(&install(&[Harness::Claude], &default));
+        run_all(&install(&[Harness::Claude], &moved));
+        run_all(&uninstall(&[Harness::Claude], &moved));
+        assert!(default.skill_dir().join("SKILL.md").exists());
+        assert!(!root.join("claude/skills/lodestone").exists());
+        run_all(&uninstall(&[Harness::Claude], &default));
+        assert!(!default.skill_dir().exists());
+    }
+
+    #[test]
+    fn claude_json_is_a_legacy_config_json_as_claude_code_picks_it() {
+        let root = tempdir();
+        let dirs = UserDirs::under(root.clone());
+        let (current, legacy) = (root.join(".claude.json"), root.join(".claude/.config.json"));
+        assert_eq!(dirs.claude_json(), current);
+        fs::create_dir_all(root.join(".claude")).unwrap();
+        // Empty: only with no `.claude.json`.
+        fs::write(&legacy, "").unwrap();
+        assert_eq!(dirs.claude_json(), legacy);
+        fs::write(&current, "{}").unwrap();
+        assert_eq!(dirs.claude_json(), current);
+        fs::write(&legacy, "{}").unwrap();
+        assert_eq!(dirs.claude_json(), legacy);
+    }
+
+    #[test]
+    fn uninstalling_an_unmoved_harness_removes_the_skill() {
+        let root = tempdir();
+        let t = Target {
+            home: UserDirs {
+                claude_config_dir: Some(root.join("claude")),
+                ..UserDirs::under(root.join("home"))
+            },
+            ..target(Scope::User, &root)
+        };
+        run_all(&install(&[Harness::Codex], &t));
+        run_all(&uninstall(&[Harness::Codex], &t));
+        assert!(!t.skill_dir().exists());
     }
 
     #[test]

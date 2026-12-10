@@ -21,7 +21,7 @@ use serde_json::Value;
 use crate::client;
 use crate::config::Config;
 use crate::index::{IndexOptions, WorktreeIndex};
-use crate::registry::{self, Engine};
+use crate::registry::{self, Engine, Placement};
 use crate::watch::Watchers;
 use listen::Listeners;
 use mcp::LodestoneMcp;
@@ -289,11 +289,20 @@ async fn session_renew(
 ) -> ApiResult<Json<SessionResponse>> {
     let local = s.engine.config.is_local();
     // A linked git worktree of a registered repository is registered here, on its first session.
-    let root = s
-        .engine
-        .worktree_for(Path::new(&req.cwd))
+    // A directory no registered worktree covers, or whose index fails to open, leases nothing;
+    // `covered` tells the relay which, so it falls back to another directory only for the first.
+    let dir = Path::new(&req.cwd);
+    // An unreadable registry counts as covering it: no fallback while unsure.
+    let placement = s.engine.placement(dir);
+    let covered = !matches!(
+        placement,
+        Ok(Placement::Unregistered(_) | Placement::Outside)
+    );
+    let index = placement
         .ok()
-        .map(|w| w.root.clone());
+        .filter(|_| covered)
+        .and_then(|p| s.engine.worktree_at(p, dir).ok());
+    let root = index.as_ref().map(|w| w.root.clone());
     let repos = s.engine.repos();
     s.leases().renew(
         &req.id,
@@ -301,14 +310,50 @@ async fn session_renew(
         Duration::from_secs(req.ttl_secs),
         Instant::now(),
     );
-    if let Some(root) = &root {
-        s.activate(s.engine.open_canonical(root)?);
+    if let Some(index) = index {
+        s.activate(index);
     }
     let repo = root.and_then(|r| repos.into_iter().find(|i| Path::new(&i.root) == r));
     Ok(Json(SessionResponse {
         repo,
+        covered,
         local: Some(local),
     }))
+}
+
+/// The error for a call whose session leases no worktree: the index error of a registered worktree
+/// covering its directory, else what to pass instead.
+fn unleased(s: &AppState, cwd: Option<&str>) -> ApiError {
+    let internal = |e: anyhow::Error| ApiError(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}"));
+    if let Some(dir) = cwd.map(Path::new) {
+        match s.engine.placement(dir) {
+            Err(e) => return internal(e),
+            Ok(p @ (Placement::Registered(_) | Placement::NewWorktree(_))) => {
+                if let Err(e) = s.engine.worktree_at(p, dir) {
+                    return internal(e);
+                }
+            }
+            Ok(Placement::Unregistered(_) | Placement::Outside) => {}
+        }
+    }
+    let repos = cwd.map_or_else(Vec::new, |dir| {
+        let repos = s.engine.repos().into_iter().map(Into::into).collect();
+        registry::inside(repos, Path::new(dir))
+    });
+    ApiError(
+        StatusCode::BAD_REQUEST,
+        if repos.is_empty() {
+            "this session's directory is not in a worktree lodestone indexes; run \
+             `lode register <dir>` for it, or pass `repo`"
+                .into()
+        } else {
+            format!(
+                "this session's directory is not in a worktree lodestone indexes, but these in \
+                 it are: {}; pass the one you work in as `repo`",
+                registry::listing(&repos)
+            )
+        },
+    )
 }
 
 async fn session_release(State(s): State<AppState>, UrlPath(id): UrlPath<String>) -> StatusCode {
@@ -327,8 +372,8 @@ async fn session_local(
 ) -> ApiResult<Json<SessionResponse>> {
     if !s.engine.config.is_local() {
         return Ok(Json(SessionResponse {
-            repo: None,
             local: Some(false),
+            ..SessionResponse::default()
         }));
     }
     session_renew(s, req).await
@@ -363,26 +408,9 @@ async fn tool(State(s): State<AppState>, Json(mut req): Json<ToolRequest>) -> Ap
     {
         // Never another checkout's index: a session outside every registered worktree must name
         // one.
-        let root = s.leases().root(id).ok_or_else(|| {
-            let repos = req.cwd.as_deref().map_or_else(Vec::new, |dir| {
-                let repos = s.engine.repos().into_iter().map(Into::into).collect();
-                registry::inside(repos, Path::new(dir))
-            });
-            ApiError(
-                StatusCode::BAD_REQUEST,
-                if repos.is_empty() {
-                    "this session's directory is not in a worktree lodestone indexes; run \
-                     `lode register <dir>` for it, or pass `repo`"
-                        .into()
-                } else {
-                    format!(
-                        "this session's directory is not in a worktree lodestone indexes, but \
-                         these in it are: {}; pass the one you work in as `repo`",
-                        registry::listing(&repos)
-                    )
-                },
-            )
-        })?;
+        // Not under the lease lock: `unleased` may open an index.
+        let leased = s.leases().root(id);
+        let root = leased.ok_or_else(|| unleased(&s, req.cwd.as_deref()))?;
         req.arguments
             .insert("repo".into(), root.to_string_lossy().into());
     }

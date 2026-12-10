@@ -53,6 +53,10 @@ pub struct SessionRequest {
 pub struct SessionResponse {
     /// The registered worktree the session works in, if any.
     pub repo: Option<RepoInfo>,
+    /// Whether a registered worktree covers the session's directory (or the registry could not be
+    /// read), even if its index failed to open (then `repo` is `None`).
+    #[serde(default)]
+    pub covered: bool,
     /// Whether the daemon keeps queries and code on this machine (see
     /// [`crate::config::Config::is_local`]); unknown from a daemon that predates it.
     #[serde(default)]

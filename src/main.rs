@@ -49,8 +49,8 @@ enum Cmd {
     },
     /// MCP server over stdio for agent harnesses: relays to the daemon, starting it if needed.
     Mcp {
-        /// The session's directory when the client names no workspace roots, in place of the
-        /// current directory.
+        /// The session's directory, in place of the current directory, when neither a client
+        /// workspace root in a registered worktree nor a Claude Code session names one.
         #[arg(long)]
         dir: Option<PathBuf>,
     },
@@ -164,10 +164,11 @@ enum Cmd {
     /// lines.
     #[command(group(clap::ArgGroup::new("source").required(true).multiple(true)))]
     TranscriptStats {
-        /// Read Claude Code transcripts [default dir: ~/.claude/projects]
+        /// Read Claude Code transcripts [default dir: ~/.claude/projects, or under
+        /// CLAUDE_CONFIG_DIR]
         #[arg(long, value_name = "DIR", group = "source")]
         claude: Option<Option<PathBuf>>,
-        /// Read Codex transcripts [default dir: ~/.codex/sessions]
+        /// Read Codex transcripts [default dir: ~/.codex/sessions, or under CODEX_HOME]
         #[arg(long, value_name = "DIR", group = "source")]
         codex: Option<Option<PathBuf>>,
         /// Read Antigravity transcripts from an app data directory [default dirs:

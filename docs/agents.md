@@ -19,9 +19,11 @@ What it installs:
 | Reminder hooks | `~/.claude/settings.json` / `~/.codex/hooks.json` | `.claude/settings.json` / `.codex/hooks.json` |
 | Antigravity plugin (MCP server and hook) | `~/.gemini/config/plugins/lodestone/` | `.agents/plugins/lodestone/` |
 
-At user scope, `~` is `$HOME`; `CLAUDE_CONFIG_DIR` and `CODEX_HOME`, when set, replace
-`~/.claude` and `~/.codex` (Claude Code's `.claude.json` then lives in `CLAUDE_CONFIG_DIR`).
-`lode doctor` and `lode transcript-stats` follow the same variables.
+At user scope, `~` is `$HOME`; `CLAUDE_CONFIG_DIR` and `CODEX_HOME`, when set (as absolute
+paths), replace `~/.claude` and `~/.codex` (Claude Code's `.claude.json` then lives in
+`CLAUDE_CONFIG_DIR`; a legacy `.config.json` in its config directory takes precedence where Claude
+Code would use it). The shared skill and Antigravity's config stay under `$HOME`. `lode doctor`
+and `lode transcript-stats` follow the same variables.
 
 Antigravity takes a repository's MCP servers only from a plugin, so its server and `SessionStart`
 hook come in one at both scopes. It names the server `lodestone_lodestone`: allow its tools with
@@ -112,11 +114,12 @@ carry `line`, `line_end`, `name_line` and `name_column`.
   session's hooks recorded in `~/.lodestone/hook-sessions/`.
 - **Client roots:** Antigravity starts the server in its plugin directory. A client on MCP
   `2026-07-28` or later that has roots is asked for them with each call, and the call searches the
-  first, ahead of any hook marker. One server may serve several workspaces. If the client names
-  no roots, calls must pass `repo`.
-- **Server started elsewhere:** with neither roots nor a hook marker, the session's directory is
-  the server's own. `lode mcp --dir <path>` names it instead, for a harness that starts the
-  server outside the workspace and sends no roots.
+  first in a registered worktree, ahead of any hook marker. Roots inside a `.git` directory are
+  skipped. One server may serve several workspaces.
+- **Server started elsewhere:** with no root in a registered worktree and no hook marker, the
+  session's directory is the server's own. `lode mcp --dir <path>` names it instead, for a harness
+  that starts the server outside the workspace and sends no usable roots (headless `agy` sends its
+  `--add-dir` paths).
 - **New worktrees:** the first search in a never-indexed worktree waits up to 30 s for its index.
 - **Approval:** the tools are read-only (`readOnlyHint`). For Codex, `lode install` sets
   `default_tools_approval_mode = "approve"`. When the daemon serving them has said its embeddings
@@ -138,7 +141,8 @@ carry `line`, `line_end`, `name_line` and `name_column`.
   shared skill. They check every step first, and change nothing if anything else is in the way:
   your own skill, or a file, directory or other link where the link goes, or an Antigravity
   `plugin.json` naming another plugin. The shared skill stays while another harness still has
-  lodestone at that scope. Settings you added to
+  lodestone at that scope, or, uninstalling with a config moved, while a default config under
+  `$HOME` does. Settings you added to
   the Codex server table stay, except HTTP-only ones when installing replaces the old HTTP server
   with the stdio one.
 - **Deferred tools:** the search tools ask Claude Code to load them upfront
@@ -155,8 +159,8 @@ lode transcript-stats --codex ~/elsewhere --repo stacks-core --since 2026-11-01 
 ```
 
 Name at least one source; a flag without a directory uses the harness's default:
-`~/.claude/projects`, `~/.codex/sessions`, and Antigravity's app data directories
-`~/.gemini/antigravity` and `~/.gemini/antigravity-cli`. `--since` counts calls from a date,
+`~/.claude/projects` and `~/.codex/sessions` (under `CLAUDE_CONFIG_DIR` and `CODEX_HOME` when set),
+and Antigravity's app data directories `~/.gemini/antigravity` and `~/.gemini/antigravity-cli`. `--since` counts calls from a date,
 `--queries` lists every search, `--json` is for machines.
 
 **Reported** per repository and harness:

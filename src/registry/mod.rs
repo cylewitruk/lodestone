@@ -264,15 +264,18 @@ fn resolve_missing(path: &Path) -> Option<PathBuf> {
     Some(out)
 }
 
-/// The registered worktree containing `dir` (the innermost, for nested worktrees).
-pub fn root_of(roots: &[PathBuf], dir: &Path) -> Option<PathBuf> {
-    // A directory that does not exist (e.g. a removed worktree) is matched by its nearest existing
-    // ancestor's canonical path.
-    let dir = dir
-        .canonicalize()
+/// `dir`, canonical; one that does not exist (e.g. a removed worktree) canonical up to its
+/// nearest existing ancestor.
+pub fn resolved(dir: &Path) -> PathBuf {
+    dir.canonicalize()
         .ok()
         .or_else(|| resolve_missing(dir))
-        .unwrap_or_else(|| dir.to_path_buf());
+        .unwrap_or_else(|| dir.to_path_buf())
+}
+
+/// The registered worktree containing `dir` (the innermost, for nested worktrees).
+pub fn root_of(roots: &[PathBuf], dir: &Path) -> Option<PathBuf> {
+    let dir = resolved(dir);
     roots
         .iter()
         .filter(|r| dir.starts_with(r))
@@ -487,15 +490,29 @@ impl Engine {
         self.add(path, false)
     }
 
-    /// The index serving `dir` (see [`place`]). A linked git worktree of a registered repository
-    /// is registered on first use; a directory no registered worktree covers is an error.
-    pub fn worktree_for(&self, dir: &Path) -> anyhow::Result<Arc<WorktreeIndex>> {
+    /// Which index serves `dir`, among the registered worktrees (see [`place`]).
+    pub fn placement(&self, dir: &Path) -> anyhow::Result<Placement> {
         let roots: Vec<PathBuf> = self
             .registry_file()?
             .live()
             .map(|r| r.root.clone())
             .collect();
-        match place(&roots, dir) {
+        Ok(place(&roots, dir))
+    }
+
+    /// The index serving `dir` (see [`place`]). A linked git worktree of a registered repository
+    /// is registered on first use; a directory no registered worktree covers is an error.
+    pub fn worktree_for(&self, dir: &Path) -> anyhow::Result<Arc<WorktreeIndex>> {
+        self.worktree_at(self.placement(dir)?, dir)
+    }
+
+    /// [`Self::worktree_for`], with `dir` already placed.
+    pub fn worktree_at(
+        &self,
+        placement: Placement,
+        dir: &Path,
+    ) -> anyhow::Result<Arc<WorktreeIndex>> {
+        match placement {
             Placement::Registered(root) => self.open_canonical(&root),
             Placement::NewWorktree(top) => self.add(&top, true),
             Placement::Unregistered(top) => bail!(

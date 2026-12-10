@@ -682,7 +682,10 @@ fn lode_at(exe: &Path, home: &Path) -> Command {
         .env("LODESTONE_TEST_EMBEDDER", "hash")
         .env_remove("LODESTONE_PORT")
         .env_remove("LODESTONE_SOCKET")
-        .env_remove("CLAUDE_CODE_SESSION_ID");
+        .env_remove("CLAUDE_CODE_SESSION_ID")
+        // Never the developer's harness config.
+        .env_remove("CLAUDE_CONFIG_DIR")
+        .env_remove("CODEX_HOME");
     c
 }
 
@@ -1271,11 +1274,12 @@ fn relay_call_in(
         cmd.env("CLAUDE_CODE_SESSION_ID", id);
     }
     cmd.arg("mcp");
-    relay_call_with(cmd, dir, tool, arguments)
+    relay_call_with(cmd, dir, json!({ "name": tool, "arguments": arguments }))
 }
 
-/// Calls one MCP tool through the relay `cmd` starts in `dir`; returns (is_error, text).
-fn relay_call_with(mut cmd: Command, dir: &Path, tool: &str, arguments: Value) -> (bool, String) {
+/// Makes one `tools/call` with `params` through the relay `cmd` starts in `dir`; returns
+/// (is_error, text).
+fn relay_call_with(mut cmd: Command, dir: &Path, params: Value) -> (bool, String) {
     use std::io::{BufRead, BufReader, Write};
 
     let mut relay = cmd
@@ -1295,10 +1299,7 @@ fn relay_call_with(mut cmd: Command, dir: &Path, tool: &str, arguments: Value) -
     );
     rpc_response(&mut lines, 1);
     send(json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }));
-    send(
-        json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {
-        "name": tool, "arguments": arguments } }),
-    );
+    send(json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": params }));
     let out = rpc_response(&mut lines, 2);
     drop(stdin);
     relay.wait().unwrap();
@@ -1657,7 +1658,10 @@ fn mcp_dir_names_the_session_for_a_relay_started_elsewhere() {
         "semantic_code_search",
         json!({ "query": "helper_0" }),
     );
-    assert!(err, "{text}");
+    assert!(
+        err && text.contains("not in a worktree lodestone indexes"),
+        "{text}"
+    );
 
     let search = || {
         let mut cmd = lode(&home);
@@ -1665,14 +1669,123 @@ fn mcp_dir_names_the_session_for_a_relay_started_elsewhere() {
         relay_call_with(
             cmd,
             &outside,
-            "semantic_code_search",
-            json!({ "query": "helper_0" }),
+            json!({ "name": "semantic_code_search", "arguments": { "query": "helper_0" } }),
         )
     };
     wait_until("the checkout's index", Duration::from_secs(30), || {
         let (err, text) = search();
         !err && text.contains("core/src/m0.rs")
     });
+    assert!(lode(&home).arg("stop").status().unwrap().success());
+}
+
+/// Makes one call, as a client on MCP `2026-07-28` with roots (stateless, no `initialize`),
+/// answering the roots request with `roots`' URIs, through the relay `cmd` starts in `dir`;
+/// returns (is_error, text).
+fn roots_call(mut cmd: Command, dir: &Path, query: &str, roots: &[&Path]) -> (bool, String) {
+    use std::io::{BufRead, BufReader, Write};
+
+    let mut relay = cmd
+        .current_dir(dir)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut stdin = relay.stdin.take().unwrap();
+    let mut lines = BufReader::new(relay.stdout.take().unwrap()).lines();
+    let roots: Vec<Value> = roots
+        .iter()
+        .map(|p| json!({ "uri": url::Url::from_file_path(p).unwrap().to_string() }))
+        .collect();
+    let params = json!({
+        "_meta": {
+            "io.modelcontextprotocol/clientCapabilities": { "roots": { "listChanged": true } },
+            "io.modelcontextprotocol/clientInfo": { "name": "test", "version": "0" },
+            "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+        },
+        "name": "semantic_code_search",
+        "arguments": { "query": query },
+        "inputResponses": { "roots": { "roots": roots } },
+    });
+    writeln!(
+        stdin,
+        "{}",
+        json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": params })
+    )
+    .unwrap();
+    let out = rpc_response(&mut lines, 1)["result"].clone();
+    drop(stdin);
+    relay.wait().unwrap();
+    (
+        out["isError"] == true,
+        out["content"][0]["text"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string(),
+    )
+}
+
+#[test]
+fn a_call_searches_the_first_root_in_a_registered_worktree_else_mcp_dir() {
+    let only = |repo: &Path, name: &str| {
+        write(
+            repo,
+            &format!("core/src/{name}.rs"),
+            &format!("/// Only here.\npub fn only_in_{name}() {{}}\n"),
+        );
+    };
+    let dir = git_repo(2);
+    only(&dir, "dir");
+    let usable = git_repo(2);
+    only(&usable, "usable");
+    // A registered repository whose `.git` the client names, as headless Antigravity names a
+    // worktree's main clone's.
+    let other = git_repo(2);
+    only(&other, "other");
+    let home = on_demand_home(3);
+    for r in [&dir, &usable, &other] {
+        let ok = lode(&home)
+            .args(["--local", "register"])
+            .arg(r)
+            .stdout(Stdio::null())
+            .status()
+            .unwrap()
+            .success();
+        assert!(ok);
+    }
+    let outside = tempdir();
+    let unregistered = tempdir();
+    let (unregistered, git_dir) = (unregistered.as_path(), other.join(".git"));
+    let git_dir = git_dir.as_path();
+    let finds = |name: &str, roots: &[&Path]| {
+        let mut cmd = lode(&home);
+        cmd.args(["mcp", "--dir"]).arg(&dir);
+        let (err, text) = roots_call(cmd, &outside, &format!("only_in_{name}"), roots);
+        !err && text.contains(&format!("core/src/{name}.rs"))
+    };
+    // Past roots in no registered worktree, to the first in one (not the last).
+    wait_until("the usable root", Duration::from_secs(30), || {
+        finds("usable", &[unregistered, git_dir, &usable, &dir])
+    });
+    // With none in one, or none at all, `--dir`.
+    for roots in [&[unregistered, git_dir][..], &[]] {
+        wait_until("the --dir checkout", Duration::from_secs(30), || {
+            finds("dir", roots)
+        });
+    }
+
+    // A registered root whose index fails to open fails the call, never searching `--dir`.
+    assert!(lode(&home).arg("stop").status().unwrap().success());
+    let index = home
+        .join("worktrees")
+        .join(worktree_id(&usable.canonicalize().unwrap()));
+    fs::remove_dir_all(&index).unwrap();
+    fs::write(&index, "not an index").unwrap();
+    let mut cmd = lode(&home);
+    cmd.args(["mcp", "--dir"]).arg(&dir);
+    let (err, text) = roots_call(cmd, &outside, "only_in_dir", &[&usable]);
+    assert!(err && !text.contains("core/src/dir.rs"), "{text}");
     assert!(lode(&home).arg("stop").status().unwrap().success());
 }
 
@@ -2159,13 +2272,16 @@ fn a_relay_outside_the_workspace_searches_the_clients_root() {
     let text = out["content"][0]["text"].as_str().unwrap();
     assert_eq!(out["isError"], false, "{text}");
     assert!(text.contains("core/src/m3.rs"), "{text}");
-    // A client naming no roots must name the repository.
+    // A client naming no roots searches the session's directory, here in no worktree.
     for (id, repo) in [(3, None), (4, Some(Value::Null))] {
         send(id, Some(&[]), repo);
         let out = rpc_response(&mut lines, id)["result"].clone();
         assert_eq!(out["isError"], true, "{out}");
         let text = out["content"][0]["text"].as_str().unwrap();
-        assert!(text.contains("named no workspace roots"), "{text}");
+        assert!(
+            text.contains("not in a worktree lodestone indexes"),
+            "{text}"
+        );
     }
     // Interleaved calls in two roots each search their own.
     let uri = |p: &Path| uri(p).to_string();
