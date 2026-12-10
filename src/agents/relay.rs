@@ -7,7 +7,7 @@
 //! workspaces from it); each root has a lease of its own. Otherwise the session's directory is the
 //! one its hooks recorded (see [`marker`]) when Claude Code names the session
 //! (`CLAUDE_CODE_SESSION_ID`): Claude Code in the desktop app starts MCP servers in the main checkout
-//! of a worktree session. Failing both, it is this process's directory.
+//! of a worktree session. Failing both, it is `--dir`, else this process's directory.
 
 use std::mem;
 use std::path::{Path, PathBuf};
@@ -52,7 +52,7 @@ struct Daemon {
     config: Config,
     config_path: Option<PathBuf>,
     session: String,
-    /// This process's directory.
+    /// `--dir`, else this process's directory.
     cwd: PathBuf,
     /// The harness session's marker, written by its hooks.
     marker: Option<PathBuf>,
@@ -71,7 +71,7 @@ struct Daemon {
 }
 
 impl Daemon {
-    /// The session's directory: the one its hooks recorded, else this process's.
+    /// The session's directory: the one its hooks recorded, else [`Self::cwd`].
     fn dir(&self) -> PathBuf {
         self.marker
             .as_deref()
@@ -330,13 +330,21 @@ fn first_root(result: &serde_json::Value) -> Option<PathBuf> {
     Some(file_url::local_path(&root.uri))
 }
 
-/// Serves the relay on stdin/stdout until the harness closes it, then releases the leases.
-pub async fn run(config: Config, config_path: Option<PathBuf>) -> anyhow::Result<()> {
+/// Serves the relay on stdin/stdout until the harness closes it, then releases the leases. `dir`
+/// replaces this process's directory as the last resort.
+pub async fn run(
+    config: Config,
+    config_path: Option<PathBuf>,
+    dir: Option<PathBuf>,
+) -> anyhow::Result<()> {
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or_default();
-    let cwd = std::env::current_dir()?;
+    let cwd = match dir {
+        Some(d) => std::path::absolute(d)?,
+        None => std::env::current_dir()?,
+    };
     let marker = std::env::var(SESSION_ENV)
         .ok()
         .and_then(|id| marker::path(&config.data_dir(), &id));

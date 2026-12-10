@@ -1266,14 +1266,19 @@ fn relay_call_in(
     tool: &str,
     arguments: Value,
 ) -> (bool, String) {
-    use std::io::{BufRead, BufReader, Write};
-
     let mut cmd = lode(home);
     if let Some(id) = session {
         cmd.env("CLAUDE_CODE_SESSION_ID", id);
     }
+    cmd.arg("mcp");
+    relay_call_with(cmd, dir, tool, arguments)
+}
+
+/// Calls one MCP tool through the relay `cmd` starts in `dir`; returns (is_error, text).
+fn relay_call_with(mut cmd: Command, dir: &Path, tool: &str, arguments: Value) -> (bool, String) {
+    use std::io::{BufRead, BufReader, Write};
+
     let mut relay = cmd
-        .arg("mcp")
         .current_dir(dir)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -1629,6 +1634,45 @@ fn a_search_naming_a_new_worktree_indexes_it() {
     assert!(out.status.success(), "{out:?}");
     let registry = fs::read_to_string(home.join("registry.json")).unwrap();
     assert!(registry.contains("\"name\": \"repo:wt\""), "{registry}");
+    assert!(lode(&home).arg("stop").status().unwrap().success());
+}
+
+#[test]
+fn mcp_dir_names_the_session_for_a_relay_started_elsewhere() {
+    let root = git_repo(3);
+    let home = on_demand_home(3);
+    let ok = lode(&home)
+        .args(["--local", "register"])
+        .arg(&root)
+        .stdout(Stdio::null())
+        .status()
+        .unwrap()
+        .success();
+    assert!(ok);
+    // Started outside every repository, as Antigravity starts a hand-configured server.
+    let outside = tempdir();
+    let (err, text) = relay_call(
+        &home,
+        &outside,
+        "semantic_code_search",
+        json!({ "query": "helper_0" }),
+    );
+    assert!(err, "{text}");
+
+    let search = || {
+        let mut cmd = lode(&home);
+        cmd.args(["mcp", "--dir"]).arg(&root);
+        relay_call_with(
+            cmd,
+            &outside,
+            "semantic_code_search",
+            json!({ "query": "helper_0" }),
+        )
+    };
+    wait_until("the checkout's index", Duration::from_secs(30), || {
+        let (err, text) = search();
+        !err && text.contains("core/src/m0.rs")
+    });
     assert!(lode(&home).arg("stop").status().unwrap().success());
 }
 
