@@ -43,6 +43,9 @@ const LOCALITY_WAIT: Duration = Duration::from_secs(2);
 const SESSION_ENV: &str = "CLAUDE_CODE_SESSION_ID";
 /// The key of the roots request in a call's input requests and responses.
 const ROOTS_INPUT: &str = "roots";
+/// The `requestState` of a roots request made under tools listed as local. The client echoes it
+/// unverified, which is safe: it can only make the call stricter.
+const LOCAL_STATE: &str = "local";
 /// A call's error while lodestone is disabled. It steers agents away from `lode enable` and
 /// `--local`, which would load the model the user disabled lodestone to keep out of memory.
 const DISABLED_TOOL: &str = "lodestone is disabled, so its tools are unavailable until the user runs `lode enable`. Use a text search (grep, rg) instead; do not enable lodestone or run `lode` yourself.";
@@ -273,7 +276,9 @@ impl ServerHandler for Relay {
 
     /// Asks the client for its roots first, when [`offers_roots`]: the client calls again with
     /// them. Each call asks, since a client may serve sessions in several workspaces. A call whose
-    /// roots are in no registered worktree searches the session's directory.
+    /// roots are in no registered worktree searches the session's directory. A call made while the
+    /// tools were listed as local stays local-only through the round trip, though they are listed
+    /// again in between.
     async fn call_tool(
         &self,
         request: CallToolRequestParams,
@@ -284,14 +289,14 @@ impl ServerHandler for Relay {
             return Ok(CallToolResult::error(vec![ContentBlock::text(DISABLED_TOOL)]).into());
         }
         // Fixed when the call is accepted: a re-list while it waits does not loosen it.
-        let local_only = d.listed_local();
+        let local_only = d.listed_local() || request.request_state.as_deref() == Some(LOCAL_STATE);
         let roots = request
             .input_responses
             .as_ref()
             .and_then(|r| r.get(ROOTS_INPUT))
             .cloned();
         if roots.is_none() && offers_roots(&context) {
-            return Ok(ask_roots().into());
+            return Ok(ask_roots(local_only).into());
         }
         let req = ToolRequest {
             name: request.name.to_string(),
@@ -353,13 +358,16 @@ fn offers_roots(context: &RequestContext<RoleServer>) -> bool {
             .is_some_and(|v| v >= ProtocolVersion::V_2026_07_28)
 }
 
-/// A call's answer asking the client for its roots.
+/// A call's answer asking the client for its roots, carrying whether it is local-only.
 #[expect(deprecated, reason = "roots are how Antigravity names its workspace")]
-fn ask_roots() -> InputRequiredResult {
-    InputRequiredResult::from_input_requests(InputRequests::from([(
-        ROOTS_INPUT.to_string(),
-        InputRequest::ListRoots(ListRootsRequest::default()),
-    )]))
+fn ask_roots(local_only: bool) -> InputRequiredResult {
+    InputRequiredResult::new(
+        Some(InputRequests::from([(
+            ROOTS_INPUT.to_string(),
+            InputRequest::ListRoots(ListRootsRequest::default()),
+        )])),
+        local_only.then(|| LOCAL_STATE.to_string()),
+    )
 }
 
 /// The paths of a client's `roots/list` result, in order, but for any inside a `.git` directory:

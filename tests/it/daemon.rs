@@ -2462,6 +2462,102 @@ fn a_replaced_daemon_with_remote_embeddings_refuses_local_only_calls() {
     daemon.wait().unwrap();
 }
 
+/// A call started while the tools were listed as local stays local-only across the roots round
+/// trip, though the tools are listed again without the promise in between.
+#[test]
+fn a_roots_round_trip_keeps_the_calls_locality() {
+    use std::io::{BufRead, BufReader, Write};
+
+    let home = on_demand_home(30);
+    let local = fs::read_to_string(home.join("config.toml")).unwrap();
+    let serve = |config: &str| {
+        write(&home, "config.toml", config);
+        let daemon = lode(&home)
+            .args(["serve", "--on-demand"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        wait_until("the daemon to start", Duration::from_secs(30), || {
+            client(&home).is_some()
+        });
+        daemon
+    };
+    let mut daemon = serve(&local);
+    let mut relay = lode(&home)
+        .arg("mcp")
+        .current_dir(tempdir())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut stdin = relay.stdin.take().unwrap();
+    let mut lines = BufReader::new(relay.stdout.take().unwrap()).lines();
+    // Stateless, as a client on MCP `2026-07-28` with roots.
+    let meta = json!({
+        "io.modelcontextprotocol/clientCapabilities": { "roots": { "listChanged": true } },
+        "io.modelcontextprotocol/clientInfo": { "name": "test", "version": "0" },
+        "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+    });
+    let mut send = |id: u64, method: &str, params: Value| {
+        let mut params = params;
+        params["_meta"] = meta.clone();
+        writeln!(
+            stdin,
+            "{}",
+            json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params })
+        )
+        .unwrap();
+    };
+    let description = |tools: Value| tools["result"]["tools"][0]["description"].clone();
+    send(1, "tools/list", json!({}));
+    assert_eq!(
+        description(rpc_response(&mut lines, 1)),
+        format!("{SEMANTIC_DESCRIPTION} {LOCAL_NOTE}")
+    );
+    let call = json!({ "name": "semantic_code_search", "arguments": { "query": "anything" } });
+    send(2, "tools/call", call.clone());
+    let ask = rpc_response(&mut lines, 2)["result"].clone();
+    assert_eq!(ask["resultType"], "input_required", "{ask}");
+
+    // Replaced by a daemon with remote embeddings, which a call under the promise learns of; the
+    // tools are then listed without it.
+    client(&home).unwrap().stop().unwrap();
+    daemon.wait().unwrap();
+    let mut daemon = serve(&format!(
+        "{local}backend = \"remote\"\n[remote]\nurl = \"https://embed.example.com/v1/embeddings\"\napi_key_env = \"NONE\"\n"
+    ));
+    send(
+        3,
+        "tools/call",
+        json!({ "name": "semantic_code_search", "arguments": { "query": "x", "repo": "x" },
+            "inputResponses": { "roots": { "roots": [] } } }),
+    );
+    let text = rpc_response(&mut lines, 3)["result"]["content"][0]["text"].clone();
+    assert!(text.as_str().unwrap().starts_with(NOT_LOCAL), "{text}");
+    send(4, "tools/list", json!({}));
+    assert_eq!(
+        description(rpc_response(&mut lines, 4)),
+        SEMANTIC_DESCRIPTION
+    );
+
+    // The first call, completed with its roots, is still refused rather than run remotely.
+    let mut retry = call;
+    retry["inputResponses"] = json!({ "roots": { "roots": [] } });
+    retry["requestState"] = ask["requestState"].clone();
+    send(5, "tools/call", retry);
+    let out = rpc_response(&mut lines, 5)["result"].clone();
+    let text = out["content"][0]["text"].as_str().unwrap();
+    assert_eq!(out["isError"], true, "{out}");
+    assert!(text.starts_with(NOT_LOCAL), "{text}");
+
+    drop(stdin);
+    relay.wait().unwrap();
+    client(&home).unwrap().stop().unwrap();
+    daemon.wait().unwrap();
+}
+
 /// A daemon too old to serve the local-only routes (here a stub with v0.1.1's session and tool
 /// routes) neither runs a local-only call nor takes a local-only lease, whether it answers 404 or,
 /// where a route with a path parameter matches, 405.
