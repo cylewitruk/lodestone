@@ -310,16 +310,17 @@ repository (or folder).
 
 | Arm | Correct | Cost per correct answer |
 | ---- | ---- | ---- |
-| No reminder | 37/72 | $0.411 |
-| Advice only (the same reminder text, no lodestone) | 52/72 | $0.307 |
-| Advice + lodestone (plugin) | **66/72** | $0.255 |
+| No reminder | 37/72 (51%) | $0.411 |
+| Advice only (the same reminder text, no lodestone) | 52/72 (72%) | $0.307 |
+| Advice + lodestone (plugin) | **66/72 (92%)** | $0.255 |
 
-Plugin against advice only: +0.194 per task [+0.083, +0.333], no task lost, on both
-repositories. Sonnet 5.5 (+0.194 over nothing, searching in 37% of runs) and Fable 5.2 (+0.333)
-gain too. Runs cost ×1.05–1.14 and use ×1.17–1.42 the tokens, mostly the ~1.7k tokens of tool
-schemas, reminder and skill listing re-read on every turn; wall time is unchanged. On a private
-185k-line Rust workspace (v0.1.0), correctness was at the ceiling in both arms, but lodestone
-found the answer with half the tool calls and ×0.67 the tokens.
+Plugin against advice only: +19 percentage points [+8, +33], no task lost, on both
+repositories. Sonnet 5.5 (+19 points over nothing, searching in 37% of runs) and Fable 5.2
+(+33 points) gain too. Runs cost 5–14% more and use 17–42% more tokens, mostly the ~1.7k tokens
+of tool schemas, reminder and skill listing re-read on every turn; wall time is unchanged, and
+cost per correct answer falls about a third. On a private 185k-line Rust workspace (v0.1.0),
+correctness was at the ceiling in both arms, but lodestone found the answer with half the tool
+calls and a third fewer tokens.
 
 Why it is shaped this way (Sonnet, stacks-core, 624 runs unless noted):
 

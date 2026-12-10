@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
-"""Paired comparison of arms over tasks: correctness differences and whole-run ratios, with 95%
-bootstrap intervals over tasks.
+"""Paired comparison of arms over tasks, with 95% bootstrap intervals over tasks: the difference
+in success rate in percentage points (the mean over tasks of each task's success-rate
+difference), and the change in cost, tokens and so on in percent (geometric mean over tasks of
+each task's ratio).
 
 Usage: paired.py <out-dir> <situation> [<situation> ...] [--arms none,remind,shipped]
 
@@ -80,7 +82,8 @@ def main() -> None:
     def diff(a, b, ks) -> str:
         d = [acc(k, a) - acc(k, b) for k in ks if acc(k, a) is not None and acc(k, b) is not None]
         lo, hi = boot(d)
-        return (f"{mean(d):+.3f} [{lo:+.3f}, {hi:+.3f}] "
+        pts = lambda x: f"{round(100 * x):+d}"
+        return (f"{pts(mean(d))} points [{pts(lo)}, {pts(hi)}] "
                 f"({sum(x > 0 for x in d)} gained, {sum(x < 0 for x in d)} lost)")
 
     print()
@@ -93,20 +96,21 @@ def main() -> None:
     for k in controls:
         print(" ", k, {a: [r["correct"] for r in of(k, a)] for a in arms})
 
-    def ratio(a, b, field) -> str:
-        """Geometric mean over tasks of the per-task mean ratio a / b."""
+    def change(a, b, field) -> str:
+        """Percent change a / b: geometric mean over tasks of the per-task mean ratio."""
         logs = []
         for k in kind:
             xa, xb = [r[field] for r in of(k, a)], [r[field] for r in of(k, b)]
             if xa and xb and mean(xa) > 0 and mean(xb) > 0:
                 logs.append(math.log(mean(xa) / mean(xb)))
         lo, hi = boot(logs)
-        return f"×{math.exp(mean(logs)):.2f} [×{math.exp(lo):.2f}, ×{math.exp(hi):.2f}]"
+        pct = lambda x: f"{round(100 * (math.exp(x) - 1)):+d}%"
+        return f"{pct(mean(logs))} [{pct(lo)}, {pct(hi)}]"
 
-    print("\n| Paired over all tasks | " + " | ".join(f"{a} / {b}" for a, b in pairs) + " |")
+    print("\n| Change, paired over all tasks | " + " | ".join(f"{a} vs {b}" for a, b in pairs) + " |")
     print("| ---- " * (len(pairs) + 1) + "|")
     for f in RATIOS:
-        print(f"| {f} | " + " | ".join(ratio(a, b, f) for a, b in pairs) + " |")
+        print(f"| {f} | " + " | ".join(change(a, b, f) for a, b in pairs) + " |")
 
     def every(arm) -> list[dict]:
         return [r for k in kind for r in of(k, arm)]
