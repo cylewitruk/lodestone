@@ -158,7 +158,7 @@ impl Format {
 /// Where a harness keeps its transcripts by default: for Antigravity, the app data directories of
 /// its app and its CLI.
 pub fn default_dirs(h: Format) -> Vec<PathBuf> {
-    let dirs = UserDirs::from_env().unwrap_or_else(|| UserDirs::under(PathBuf::new()));
+    let dirs = UserDirs::with_env(dirs::home_dir().unwrap_or_default());
     match h {
         Format::Claude => vec![dirs.claude().join("projects")],
         Format::Codex => vec![dirs.codex().join("sessions")],

@@ -16,16 +16,15 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+#[expect(deprecated, reason = "roots are how Antigravity names its workspace")]
+use rmcp::model::ListRootsRequest;
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, InputRequest,
     InputRequests, InputRequiredResult, ListToolsResult, PaginatedRequestParams, ProtocolVersion,
     ServerCapabilities, ServerConfig,
 };
-#[expect(deprecated, reason = "roots are how Antigravity names its workspace")]
-use rmcp::model::{ListRootsRequest, ListRootsResult};
 use rmcp::service::RequestContext;
 use rmcp::{ErrorData, RoleServer, ServerHandler, ServiceExt};
-use serde::Deserialize;
 use tokio::sync::watch;
 
 use super::marker;
@@ -34,6 +33,7 @@ use crate::api::types::{NOT_LOCAL, SessionRequest, ToolRequest};
 use crate::client::{self, Client, START_WAIT, connect_or_start};
 use crate::config::Config;
 use crate::file_url;
+use crate::registry;
 
 const LEASE: Duration = Duration::from_secs(90);
 const RENEW: Duration = Duration::from_secs(30);
@@ -55,7 +55,9 @@ struct Daemon {
     cwd: PathBuf,
     /// The harness session's marker, written by its hooks.
     marker: Option<PathBuf>,
-    /// The roots calls have searched; the `i`th is leased as [`Self::root_id`]`(i)`.
+    /// The client roots calls have searched, each covered by a registered worktree when first
+    /// searched (though perhaps unregistered since); the `i`th is leased as
+    /// [`Self::root_id`]`(i)`.
     roots: Mutex<Vec<PathBuf>>,
     /// The directory the lease last named.
     leased: Mutex<PathBuf>,
@@ -83,6 +85,20 @@ impl Daemon {
         format!("{}-root{i}", self.session)
     }
 
+    /// The throwaway lease id a root not searched before is tried under.
+    fn probe_id(&self) -> String {
+        format!("{}-probe", self.session)
+    }
+
+    /// The lease id of `root`, if calls have searched it.
+    fn known_root(&self, root: &Path) -> Option<String> {
+        let roots = self.roots.lock().unwrap_or_else(|e| e.into_inner());
+        roots
+            .iter()
+            .position(|r| r == root)
+            .map(|i| self.root_id(i))
+    }
+
     /// The lease id for calls in the client's root `root`, which the renewals keep from now on.
     fn root_session(&self, root: &Path) -> String {
         let mut roots = self.roots.lock().unwrap_or_else(|e| e.into_inner());
@@ -96,7 +112,7 @@ impl Daemon {
     /// Every lease id this process holds.
     fn lease_ids(&self) -> Vec<String> {
         let roots = self.roots.lock().unwrap_or_else(|e| e.into_inner()).len();
-        let mut ids = vec![self.session.clone()];
+        let mut ids = vec![self.session.clone(), self.probe_id()];
         ids.extend((0..roots).map(|i| self.root_id(i)));
         ids
     }
@@ -108,8 +124,9 @@ impl Daemon {
     /// Takes or renews the session's lease and every root's from `c`'s daemon.
     fn take_lease(&self, c: &Client, local_only: bool) -> anyhow::Result<()> {
         let dir = self.dir();
-        *self.leased.lock().unwrap_or_else(|e| e.into_inner()) = dir.clone();
         self.lease(c, local_only, &self.session, &dir)?;
+        // Only once leased, so a failed lease is retried on the next call.
+        *self.leased.lock().unwrap_or_else(|e| e.into_inner()) = dir;
         let roots = self.roots.lock().unwrap_or_else(|e| e.into_inner()).clone();
         for (i, root) in roots.iter().enumerate() {
             self.lease(c, local_only, &self.root_id(i), root)?;
@@ -118,7 +135,8 @@ impl Daemon {
     }
 
     /// Leases the first of the client's `roots` in a registered worktree, as (lease id, root);
-    /// `None` when none is in one.
+    /// `None` when none is in one. A root not searched before is tried under a throwaway id, so
+    /// renewals skip roots that were in none when first tried.
     fn lease_root(
         &self,
         c: &Client,
@@ -126,17 +144,31 @@ impl Daemon {
         roots: &[PathBuf],
     ) -> anyhow::Result<Option<(String, PathBuf)>> {
         for root in roots {
-            let id = self.root_session(root);
-            if self.lease(c, local_only, &id, root)? {
-                return Ok(Some((id, root.clone())));
+            let known = self.known_root(root);
+            let id = known.clone().unwrap_or_else(|| self.probe_id());
+            if !self.lease(c, local_only, &id, root)? {
+                continue;
             }
+            let id = match known {
+                Some(id) => id,
+                None => {
+                    let id = self.root_session(root);
+                    // Unregistered since the probe.
+                    if !self.lease(c, local_only, &id, root)? {
+                        continue;
+                    }
+                    id
+                }
+            };
+            return Ok(Some((id, root.clone())));
         }
         Ok(None)
     }
 
     /// Takes or renews lease `id` on `dir` from `c`'s daemon (only one keeping code on this
     /// machine, when `local_only`), noting whether it keeps code on this machine. Returns whether
-    /// `dir` is in a registered worktree.
+    /// a registered worktree covers `dir`, even one whose index failed to open: calls there then
+    /// fail rather than search another directory.
     fn lease(&self, c: &Client, local_only: bool, id: &str, dir: &Path) -> anyhow::Result<bool> {
         let req = SessionRequest {
             id: id.to_string(),
@@ -149,7 +181,7 @@ impl Daemon {
             c.session(&req)?
         };
         self.set_local(resp.local);
-        Ok(resp.repo.is_some())
+        Ok(resp.repo.is_some() || resp.covered)
     }
 
     fn set_local(&self, local: Option<bool>) {
@@ -251,16 +283,16 @@ impl ServerHandler for Relay {
         if client::disabled(&d.config) {
             return Ok(CallToolResult::error(vec![ContentBlock::text(DISABLED_TOOL)]).into());
         }
+        // Fixed when the call is accepted: a re-list while it waits does not loosen it.
+        let local_only = d.listed_local();
         let roots = request
             .input_responses
             .as_ref()
-            .and_then(|r| r.get(ROOTS_INPUT));
+            .and_then(|r| r.get(ROOTS_INPUT))
+            .cloned();
         if roots.is_none() && offers_roots(&context) {
             return Ok(ask_roots().into());
         }
-        let roots = roots.map(workspace_roots).unwrap_or_default();
-        // Fixed when the call is accepted: a re-list while it waits does not loosen it.
-        let local_only = d.listed_local();
         let req = ToolRequest {
             name: request.name.to_string(),
             arguments: request.arguments.unwrap_or_default(),
@@ -268,6 +300,8 @@ impl ServerHandler for Relay {
             cwd: None,
         };
         let out = tokio::task::spawn_blocking(move || {
+            // Resolving them touches the file system.
+            let roots = roots.as_ref().map(workspace_roots).unwrap_or_default();
             d.with_client(local_only, |c| {
                 let (session, dir) = match d.lease_root(c, local_only, &roots)? {
                     Some(found) => found,
@@ -330,17 +364,24 @@ fn ask_roots() -> InputRequiredResult {
 
 /// The paths of a client's `roots/list` result, in order, but for any inside a `.git` directory:
 /// never a workspace, though in its checkout (headless Antigravity names a worktree's main clone's).
-#[expect(deprecated, reason = "roots are how Antigravity names its workspace")]
+/// An entry without a URI is skipped.
 fn workspace_roots(result: &serde_json::Value) -> Vec<PathBuf> {
-    let Ok(result) = ListRootsResult::deserialize(result) else {
-        return Vec::new();
-    };
-    result
-        .roots
-        .iter()
-        .map(|r| file_url::local_path(&r.uri))
-        .filter(|p| !p.components().any(|c| c.as_os_str() == ".git"))
+    result["roots"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|r| r["uri"].as_str())
+        .map(file_url::local_path)
+        .filter(|p| !in_git_dir(p))
         .collect()
+}
+
+/// Whether `path`, resolved as the registry resolves it, is inside a `.git` directory (in any
+/// case, for case-insensitive file systems).
+fn in_git_dir(path: &Path) -> bool {
+    registry::resolved(path)
+        .components()
+        .any(|c| c.as_os_str().eq_ignore_ascii_case(".git"))
 }
 
 /// Serves the relay on stdin/stdout until the harness closes it, then releases the leases. `dir`

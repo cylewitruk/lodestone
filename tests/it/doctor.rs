@@ -138,3 +138,50 @@ fn doctor_warns_while_lodestone_is_disabled() {
     assert_eq!(daemon["outcome"], "warn", "{r:#}");
     assert_eq!(daemon["fix"], "`lode enable`", "{r:#}");
 }
+
+#[test]
+fn user_install_follows_the_harnesses_config_variables() {
+    let sandbox = Sandbox::new();
+    let home = on_demand_home(3);
+    let dry_run = |claude: &str, codex: &str| {
+        let out = lode(&home)
+            .args([
+                "install",
+                "--client",
+                "claude",
+                "--client",
+                "codex",
+                "--dry-run",
+            ])
+            .env("HOME", &sandbox.home)
+            .env("CLAUDE_CONFIG_DIR", claude)
+            .env("CODEX_HOME", codex)
+            .env("LODESTONE_NO_UPDATE_CHECK", "1")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let moved = tempdir();
+    let (claude, codex) = (moved.join("claude"), moved.join("codex"));
+    let out = dry_run(claude.to_str().unwrap(), codex.to_str().unwrap());
+    for path in [
+        claude.join("settings.json"),
+        claude.join("skills/lodestone"),
+        codex.join("config.toml"),
+        codex.join("hooks.json"),
+        sandbox.home.join(".agents/skills/lodestone/SKILL.md"),
+    ] {
+        assert!(out.contains(&*path.to_string_lossy()), "{path:?}: {out}");
+    }
+    for dir in [".claude", ".codex"] {
+        let dir = sandbox.home.join(dir);
+        assert!(!out.contains(&*dir.to_string_lossy()), "{dir:?}: {out}");
+    }
+    // Empty is unset.
+    let out = dry_run("", "");
+    for path in [".claude/settings.json", ".codex/config.toml"] {
+        let path = sandbox.home.join(path);
+        assert!(out.contains(&*path.to_string_lossy()), "{path:?}: {out}");
+    }
+}

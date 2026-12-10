@@ -399,8 +399,8 @@ impl Client {
             .send_json(req)?;
         if unserved(&resp) {
             return Ok(SessionResponse {
-                repo: None,
                 local: Some(false),
+                ..SessionResponse::default()
             });
         }
         Self::decode(resp)
