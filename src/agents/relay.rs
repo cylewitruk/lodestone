@@ -285,11 +285,12 @@ impl ServerHandler for Relay {
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
         let d = self.daemon.clone();
+        // Fixed when the call is accepted, before any I/O: a re-list while it waits does not
+        // loosen it.
+        let local_only = d.listed_local() || request.request_state.as_deref() == Some(LOCAL_STATE);
         if client::disabled(&d.config) {
             return Ok(CallToolResult::error(vec![ContentBlock::text(DISABLED_TOOL)]).into());
         }
-        // Fixed when the call is accepted: a re-list while it waits does not loosen it.
-        let local_only = d.listed_local() || request.request_state.as_deref() == Some(LOCAL_STATE);
         let roots = request
             .input_responses
             .as_ref()
