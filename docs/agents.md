@@ -114,6 +114,9 @@ carry `line`, `line_end`, `name_line` and `name_column`.
   `2026-07-28` or later that has roots is asked for them with each call, and the call searches the
   first, ahead of any hook marker. One server may serve several workspaces. If the client names
   no roots, calls must pass `repo`.
+- **Server started elsewhere:** with neither roots nor a hook marker, the session's directory is
+  the server's own. `lode mcp --dir <path>` names it instead, for a harness that starts the
+  server outside the workspace and sends no roots.
 - **New worktrees:** the first search in a never-indexed worktree waits up to 30 s for its index.
 - **Approval:** the tools are read-only (`readOnlyHint`). For Codex, `lode install` sets
   `default_tools_approval_mode = "approve"`. When the daemon serving them has said its embeddings

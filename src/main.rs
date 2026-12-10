@@ -48,7 +48,12 @@ enum Cmd {
         on_demand: bool,
     },
     /// MCP server over stdio for agent harnesses: relays to the daemon, starting it if needed.
-    Mcp,
+    Mcp {
+        /// The session's directory when the client names no workspace roots, in place of the
+        /// current directory.
+        #[arg(long)]
+        dir: Option<PathBuf>,
+    },
     /// Stop the running daemon: it finishes in-flight requests, then exits.
     Stop,
     /// Stop the daemon and keep anything (agent sessions included) from starting it until
@@ -201,7 +206,7 @@ impl Cmd {
         !matches!(
             self,
             Self::Serve { .. }
-                | Self::Mcp
+                | Self::Mcp { .. }
                 | Self::Hook(_)
                 | Self::Upgrade { .. }
                 | Self::UpdateCheck
@@ -352,9 +357,9 @@ fn run(cli: Cli, mut config: Config) -> anyhow::Result<()> {
             Ok(())
         }
         Cmd::UpdateCheck => update::check(&config).map(drop),
-        Cmd::Mcp => {
+        Cmd::Mcp { dir } => {
             let rt = tokio::runtime::Runtime::new()?;
-            rt.block_on(agents::run_relay(config, cli.config))
+            rt.block_on(agents::run_relay(config, cli.config, dir))
         }
         Cmd::Register { path } => {
             let path = match path {
