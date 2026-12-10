@@ -108,7 +108,7 @@ Agents get three MCP tools:
 | `status` | how fresh the index is |
 
 On 72 positive runs, Opus 5.5 solved 37 unaided, 52 with reuse advice, and 66 with the lodestone
-plugin; Sonnet 5.5 and Fable 5.2 gain too
+plugin; Sonnet 5.5 and Fable 5.2 gain mostly from the advice
 ([results](eval/situations/README.md#re-run-of-v015-three-models-sit-json)).
 See [docs/agents.md](docs/agents.md) for what `lode install` changes, the tool inputs and
 `lode transcript-stats`.

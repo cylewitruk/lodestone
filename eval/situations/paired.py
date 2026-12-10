@@ -1,8 +1,13 @@
 #!/usr/bin/env python3
 """Paired comparison of arms over tasks, with 95% bootstrap intervals over tasks: the difference
 in success rate in percentage points (the mean over tasks of each task's success-rate
-difference), and the change in cost, tokens and so on in percent (geometric mean over tasks of
-each task's ratio).
+difference), and the change in cost, peak context and so on in percent (geometric mean over tasks
+of each task's ratio).
+
+`warm` is the cost with the first call's cache write priced as a cache read: one task inside a
+session whose prompt prefix is already cached, where a headless run starts cold. Prices per token
+are fitted from the runs' own reported costs. `peak` is the largest prompt the session's own model
+saw, i.e. how much context the run ended up holding.
 
 Usage: paired.py <out-dir> <situation> [<situation> ...] [--arms none,remind,shipped]
 
@@ -21,7 +26,8 @@ from run import tasks  # noqa: E402
 from score import grade, parse  # noqa: E402
 
 PAIRS = [("shipped", "remind"), ("shipped", "none"), ("remind", "none")]
-RATIOS = ["cost", "tokens", "secs", "calls", "greps", "reads"]
+RATIOS = ["cost", "warm", "peak", "secs", "calls", "greps", "reads"]
+KINDS = ["inputTokens", "cacheCreationInputTokens", "cacheReadInputTokens", "outputTokens"]
 
 
 def mean(xs: list[float]) -> float:
@@ -32,6 +38,43 @@ def boot(vals: list[float], n: int = 10000) -> tuple[float, float]:
     """95% bootstrap interval of the mean."""
     xs = sorted(mean([random.choice(vals) for _ in vals]) for _ in range(n))
     return xs[int(0.025 * n)], xs[int(0.975 * n)]
+
+
+def solve(a: list[list[float]], b: list[float]) -> list[float]:
+    """Solve a x = b by Gauss-Jordan elimination with partial pivoting."""
+    n = len(b)
+    m = [row[:] + [v] for row, v in zip(a, b)]
+    for c in range(n):
+        p = max(range(c, n), key=lambda r: abs(m[r][c]))
+        m[c], m[p] = m[p], m[c]
+        for r in range(n):
+            if r != c:
+                f = m[r][c] / m[c][c]
+                m[r] = [x - f * y for x, y in zip(m[r], m[c])]
+    return [m[i][n] / m[i][i] for i in range(n)]
+
+
+def prices(runs: list[dict]) -> dict[str, dict[str, float]]:
+    """Per model, the price of each token kind that occurs, by least squares over the runs'
+    reported per-model costs (exact: the costs are computed from list prices)."""
+    rows: dict[str, list] = {}
+    for r in runs:
+        for model, u in r["models"].items():
+            rows.setdefault(model, []).append(([u.get(k, 0) for k in KINDS], u["costUSD"]))
+    out = {}
+    for model, rs in rows.items():
+        used = [i for i in range(len(KINDS)) if any(x[i] for x, _ in rs)]
+        a = [[sum(x[i] * x[j] for x, _ in rs) for j in used] for i in used]
+        b = [sum(x[i] * y for x, y in rs) for i in used]
+        out[model] = dict(zip((KINDS[i] for i in used), solve(a, b)))
+    return out
+
+
+def warm(r: dict, price: dict[str, dict[str, float]]) -> float:
+    """The run's cost with its first call's cache write priced as a cache read."""
+    main = max(r["models"], key=lambda m: r["models"][m]["costUSD"], default=None)
+    p = price.get(main, {})
+    return r["cost"] - r["first_write"] * (p.get(KINDS[1], 0) - p.get(KINDS[2], 0))
 
 
 def main() -> None:
@@ -59,6 +102,10 @@ def main() -> None:
                     r["correct"] = grade(sit, t, r["final"])
                     runs.setdefault(key, {}).setdefault(arm, []).append(r)
     controls = [k for k in kind if k not in positive]
+    every_run = [r for by_arm in runs.values() for rs in by_arm.values() for r in rs]
+    price = prices(every_run)
+    for r in every_run:
+        r["warm"] = warm(r, price)
 
     def of(key, arm) -> list[dict]:
         return runs.get(key, {}).get(arm, [])
@@ -120,8 +167,9 @@ def main() -> None:
     for label, fn in [
         ("runs", lambda rs: str(len(rs))),
         ("cost", lambda rs: f"${sum(r['cost'] for r in rs):.2f}"),
+        ("warm-start cost", lambda rs: f"${sum(r['warm'] for r in rs):.2f}"),
         ("wall s", lambda rs: f"{sum(r['secs'] for r in rs):,.0f}"),
-        ("median tokens", lambda rs: f"{statistics.median([r['tokens'] for r in rs]) / 1000:.1f}k"),
+        ("median peak context", lambda rs: f"{statistics.median([r['peak'] for r in rs]) / 1000:.1f}k"),
         ("searched", lambda rs: f"{sum(r['searches'] > 0 for r in rs)}/{len(rs)}"),
         ("incomplete", lambda rs: str(sum(not r["complete"] for r in rs))),
     ]:

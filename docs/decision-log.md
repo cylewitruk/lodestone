@@ -315,10 +315,11 @@ repository (or folder).
 | Advice + lodestone (plugin) | **66/72 (92%)** | $0.255 |
 
 Plugin against advice only: +19 percentage points [+8, +33], no task lost, on both
-repositories. Sonnet 5.5 (+19 points over nothing, searching in 37% of runs) and Fable 5.2
-(+33 points) gain too. Runs cost 5–14% more and use 17–42% more tokens, mostly the ~1.7k tokens
-of tool schemas, reminder and skill listing re-read on every turn; wall time is unchanged, and
-cost per correct answer falls about a third. On a private 185k-line Rust workspace (v0.1.0),
+repositories. Sonnet 5.5 and Fable 5.2 gain mostly from the advice: lodestone adds +4 points
+(not significant) and +12 [0, +25]. Cost per correct answer is lowest with the plugin for every
+model. Priced as tasks inside an already-cached session, Opus and Sonnet runs cost the same in
+both arms and Fable's 16% more; peak context grows about 10%, mostly the ~1.7k tokens of tool
+schemas, reminder and skill listing. On a private 185k-line Rust workspace (v0.1.0),
 correctness was at the ceiling in both arms, but lodestone found the answer with half the tool
 calls and a third fewer tokens.
 
