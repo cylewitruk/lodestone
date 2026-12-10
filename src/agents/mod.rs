@@ -32,6 +32,10 @@ const ADVICE: &str = "To locate the code behind a described behaviour, search by
 /// The reminder's description of the tools, after what lodestone serves.
 const TOOLS: &str = "The `semantic_code_search` tool finds code by what it does, which a text search cannot when you do not know the name, and the `similar_code_search` tool finds code that does the same job as given functions; pass it every function a diff adds or a refactor moves, in one call (see the lodestone skill). If they are listed only as deferred tools, load them first with ToolSearch (query `+lodestone search`). Use a text search (grep, rg) for exact strings.";
 
+/// What `UserPromptSubmit` adds at every prompt in a served directory: without it, many agents
+/// answer from a text search alone even after the reminder.
+const PROMPT: &str = "Before you answer, run at least one lodestone search for this task: `similar_code_search` with the code of any function the task adds, moves or duplicates, otherwise `semantic_code_search` with what the code needs to do.";
+
 /// What lodestone serves a session's directory.
 #[derive(Debug, PartialEq)]
 enum Served {
@@ -57,8 +61,8 @@ fn reminder(served: &Served) -> String {
 pub enum HookEvent {
     /// Every session start, resume and compaction.
     SessionStart,
-    /// Each prompt; adds the reminder only when the session has not had it, for harnesses that
-    /// skip SessionStart hooks at startup (Claude Code in the desktop app).
+    /// Each prompt: asks for a lodestone search, after the reminder when the session has not had
+    /// it (harnesses that skip SessionStart hooks at startup: Claude Code in the desktop app).
     UserPromptSubmit,
     /// Every subagent start: a subagent sees none of its parent session's reminders.
     SubagentStart,
@@ -117,13 +121,13 @@ pub fn output(client: Harness, event: HookEvent, context: Option<&str>) -> Optio
     Some(out.to_string())
 }
 
-/// The context `event`'s hook adds in session `session` (the harness's id) in `dir`: the
-/// reminder when `dir` is in a registered worktree, otherwise `None`.
+/// The context `event`'s hook adds in session `session` (the harness's id) in `dir` when lodestone
+/// serves `dir`, otherwise `None`.
 ///
-/// The session's own hooks keep its marker (see `marker`) current. `UserPromptSubmit` adds the
-/// reminder only when it writes a session's first marker, so never without a session id;
-/// `SessionStart` always adds it, since a compacted session has lost it. `SubagentStart` always
-/// adds it too, and leaves the marker to the session. `PreToolUse` adds nothing.
+/// The session's own hooks keep its marker (see `marker`) current. `SessionStart` always adds the
+/// reminder, since a compacted session has lost it; `SubagentStart` always adds it too, and leaves
+/// the marker to the session. `UserPromptSubmit` adds [`PROMPT`], after the reminder when it
+/// writes a session's first marker (so never without a session id). `PreToolUse` adds nothing.
 pub fn hook(
     event: HookEvent,
     dir: &Path,
@@ -149,13 +153,20 @@ pub fn hook(
             tracing::warn!("{e:#}");
         }
     }
-    let remind = match event {
-        HookEvent::SessionStart | HookEvent::SubagentStart => true,
-        HookEvent::UserPromptSubmit => path.is_some() && previous.is_none(),
-        HookEvent::PreToolUse => false,
-    };
-    let served = remind.then(|| serves(dir, config, config_path)).flatten()?;
-    Some(reminder(&served))
+    Some(match event {
+        HookEvent::SessionStart | HookEvent::SubagentStart => {
+            reminder(&serves(dir, config, config_path)?)
+        }
+        HookEvent::UserPromptSubmit => {
+            let served = serves(dir, config, config_path)?;
+            if path.is_some() && previous.is_none() {
+                format!("{} {PROMPT}", reminder(&served))
+            } else {
+                PROMPT.to_string()
+            }
+        }
+        HookEvent::PreToolUse => return None,
+    })
 }
 
 /// What the daemon serves `dir`, if anything.

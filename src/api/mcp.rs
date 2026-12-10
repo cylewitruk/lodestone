@@ -20,7 +20,7 @@ use serde_json::{Map, Value, json};
 use super::types::{DEFAULT_TOP_K, SearchRequest, SearchResponse};
 use crate::registry::Engine;
 
-pub const SEMANTIC_DESCRIPTION: &str = "Find existing code by what it does, when you do not know its name. Returns matching functions, types and macros as 'path:line:col  lines start-end  kind name(signature) — doc', where line:col is the name's position and start-end the item's line range (all 1-based). Use before writing any helper.";
+pub const SEMANTIC_DESCRIPTION: &str = "Find existing code by what it does, when you do not know its name. Returns matching functions, types and macros as 'path:line:col  lines start-end  kind name(signature) — doc', where line:col is the name's position and start-end the item's line range (all 1-based). Use before writing any helper. Existing helpers are usually generic and named for what they do, not for your task: search for the step you need (\"find the last separator in a string\"), not the whole feature.";
 pub const SIMILAR_DESCRIPTION: &str = "Find existing code that does the same job as given code: every function a diff adds, or the functions you consolidate, move or rewrite. Returns one section per `code` entry, listing the closest matches in semantic_code_search's format; definitions matching the entry itself (its own once indexed, or an existing copy) are listed apart.";
 /// Appended to the search tools' descriptions when [`crate::config::Config::is_local`].
 pub const LOCAL_NOTE: &str = "It runs on this machine: the index and the embedding model are local, and nothing is sent elsewhere.";
@@ -82,7 +82,7 @@ pub fn tools(local: bool) -> Vec<Tool> {
             object(json!({
                 "type": "object",
                 "properties": search_properties(json!({
-                    "query": { "type": "string", "description": "one sentence describing what the code does, e.g. \"parse a duration like 5m or 2h into seconds\"" },
+                    "query": { "type": "string", "description": "one sentence describing the generic step the code performs, not your task or its domain nouns, e.g. \"drop keys whose value is null from an object\", not \"build the user search request\"; for a larger task, search for each step separately" },
                     "example_identifiers": { "type": "array", "items": { "type": "string" }, "description": "three to five guessed function or type names in the codebase's naming style (wrong guesses still help), e.g. [\"parse_duration\", \"duration_from_str\", \"to_secs\"]" }
                 })),
                 "required": ["query"]

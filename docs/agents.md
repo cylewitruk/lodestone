@@ -131,8 +131,9 @@ carry `line`, `line_end`, `name_line` and `name_column`.
 - **Reminders:** `lode hook session-start` reminds the agent in a registered repository (or names
   the ones in the folder) and starts the daemon early. Hooks keep a marker per session in
   `~/.lodestone/hook-sessions/`.
-  - Claude Code's desktop app skips SessionStart hooks, so `lode hook prompt-submit` adds the
-    reminder to the first prompt instead.
+  - At each prompt, `lode hook prompt-submit` asks the agent to run at least one lodestone search
+    before answering. On a session's first prompt the reminder comes first, since Claude Code's
+    desktop app skips SessionStart hooks.
   - Subagents don't see their session's reminder, so `lode hook subagent-start` adds it to each.
   - Antigravity gets the session-start reminder only: it has no subagent hook, and its
     `PreToolUse` hook cannot add context without deciding whether the tool runs.
