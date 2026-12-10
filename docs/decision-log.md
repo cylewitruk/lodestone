@@ -327,7 +327,7 @@ Why it is shaped this way (Sonnet, stacks-core, 624 runs unless noted):
 - **The skill alone does nothing:** it was never loaded in any of 576 runs, with any description.
   Its listing text still steers agents: request-matching wording ("Use when asked to write, add or
   implement a function, … or to review, refactor or deduplicate code") made them search in 48% of
-  write runs and lifted correctness 24 → 36/54 (+0.204 [+0.056, +0.389]); "Use before writing…"
+  write runs and lifted correctness 24 → 36/54 (+20 percentage points [+6, +39]); "Use before writing…"
   reached 6%.
 - **The reminder is what gets agents searching:** write runs searched 50% with it against 6%
   without; review 69% against 31%, refactor 97% against 43%. Locate tasks, where grep suffices,

@@ -6,6 +6,13 @@ Find out whether coding agents pick up lodestone through its skill, use it at th
 and in the intended way, and whether that makes them more successful or cheaper than searching
 with Grep/Glob/Read alone, across four situations.
 
+## Units
+
+A gain in correctness is in percentage points: the change in each task's success rate,
+averaged over tasks (+19 points means about one more task in five solved). Cost, tokens and so on
+are a percent change per run, averaged over tasks. Brackets are 95% bootstrap intervals over tasks;
+an interval that excludes 0 is a real difference.
+
 ## Situations (stacks-core `95c6a45eed`)
 
 | Situation | Tasks | The agent is asked to | Correct when | Lodestone should be used |
@@ -79,7 +86,7 @@ tasks, whether Grep came before `search`.
 - **A SessionStart reminder fixes adoption where it matters**: searches in 50% of write, 69% of
   review and 97% of refactor runs, all with combined queries (the format the tool description
   asks for), and rarely in locate, where Grep is the right tool. On write tasks it lifts
-  correctness from 25/54 to 37/54 (+0.22 per task [+0.09, +0.37]; 8 tasks gain, none lose),
+  correctness from 25/54 to 37/54 (+22 points [+9, +37]; 8 tasks gain, none lose),
   but the same reminder without lodestone does as well (see Controls below), so the gain is the
   advice, not lodestone. Runs that searched were correct 22/27 times against 15/27 for those that
   did not, which is observational, not causal.
@@ -98,13 +105,13 @@ tasks, whether Grep came before `search`.
 
 Three descriptions for the same skill body (`skill-variants/`), against the original:
 
-| Arm | Description | Skill loaded | Runs that searched | Correct | vs none (per task) |
+| Arm | Description | Skill loaded | Runs that searched | Correct | vs none (points) |
 | ---- | ---- | ---- | ---- | ---- | ---- |
-| `skill` | "Find existing code by what it does with lodestone's `search` tool. Use before writing…" | 0/54 | 6% | 24/54 | −0.019 [−0.093, +0.056] |
-| `skill-v2` | "Use before writing any new function, type or helper in this repository, …" | 0/54 | 9% | 30/54 | +0.093 [−0.056, +0.278] |
-| `skill-v3` | v2, named `find-existing-code` | 0/54 | 9% | 27/54 | +0.037 |
-| `skill-v4` | "Use when asked to write, add or implement a function, helper, type or feature in this repository, or to review, refactor or deduplicate code. …" | 0/54 | **48%** | **36/54** | **+0.204 [+0.056, +0.389]** |
-| `hook` | original skill plus the SessionStart reminder | 0/54 | 50% | 37/54 | +0.222 [+0.093, +0.370] |
+| `skill` | "Find existing code by what it does with lodestone's `search` tool. Use before writing…" | 0/54 | 6% | 24/54 | −2 [−9, +6] |
+| `skill-v2` | "Use before writing any new function, type or helper in this repository, …" | 0/54 | 9% | 30/54 | +9 [−6, +28] |
+| `skill-v3` | v2, named `find-existing-code` | 0/54 | 9% | 27/54 | +4 |
+| `skill-v4` | "Use when asked to write, add or implement a function, helper, type or feature in this repository, or to review, refactor or deduplicate code. …" | 0/54 | **48%** | **36/54** | **+20 [+6, +39]** |
+| `hook` | original skill plus the SessionStart reminder | 0/54 | 50% | 37/54 | +22 [+9, +37] |
 
 (Write grading ignores code comments since an outside review; that moved one `skill-v3` pass.)
 No variant was ever loaded; a probe confirmed the agent sees each description verbatim. But the
@@ -145,7 +152,7 @@ Grep only) and the shipped plugin (`shipped`: v4 description plus reminder).
 | `skill-v4` | 36/54 | 36 | 3 | 1 | 49.6k | $0.072 |
 | `shipped` | 34/54 | 34 | 3 | 1 | 55.2k | $0.081 |
 
-`remind` vs none: +0.222 [+0.074, +0.389]; `shipped` vs `remind`: −0.056 [−0.204, +0.074]. The
+`remind` vs none: +22 [+7, +39]; `shipped` vs `remind`: −6 [−20, +7]. The
 write gain comes from the advice to look for existing code; lodestone adds nothing measurable on
 these tasks, in correctness or effort (`effort.py`). Agents find stacks-core helpers with a single
 Grep of guessed names, which the model largely knows; the four hard write cases (t06, t07, t08,
@@ -242,9 +249,9 @@ wrote their MCP config to one file); `run.py` now writes one per port, and the 2
 | locate | 12/12 | 12/12 | 12/12 |
 | **all** | **27/48** | **37/48** | **43/48** |
 
-Per task: **`shipped` vs `remind` +0.125 [+0.000, +0.271]** (5 gained, 1 lost); on LibreChat
-alone +0.208 [+0.042, +0.417] (4 gained, 0 lost). `shipped` vs none +0.333 [+0.167, +0.521];
-`remind` vs none +0.208 [+0.062, +0.375]. All 8 `shipped` control runs passed.
+In percentage points: **`shipped` vs `remind` +12.5 [+0, +27]** (5 gained, 1 lost); on LibreChat
+alone +21 [+4, +42] (4 gained, 0 lost). `shipped` vs none +33 [+17, +52];
+`remind` vs none +21 [+6, +38]. All 8 `shipped` control runs passed.
 
 | Efficiency | none | remind | shipped |
 | ---- | ---- | ---- | ---- |
@@ -254,12 +261,12 @@ alone +0.208 [+0.042, +0.417] (4 gained, 0 lost). `shipped` vs none +0.333 [+0.1
 | Answer seen in a tool result | 28/48 | 37/48 | 43/48 |
 | Median tokens until the answer was seen | 28k | 25k | 13k |
 
-Paired per task, `shipped` / `remind`: **wall time ×0.93 [×0.89, ×0.98]**, cost ×0.97 [×0.91,
-×1.03], tokens ×1.01 [×0.92, ×1.11], tool calls ×1.06 [×0.98, ×1.15], tokens until the answer was
-seen ×0.90 [×0.76, ×1.09].
+Change per run, `shipped` vs `remind`: **wall time −7% [−11, −2]**, cost −3% [−9%,
++3%], tokens +1% [−8, +11], tool calls +6% [−2, +15], tokens until the answer was
+seen −10% [−24, +9].
 
 - **With lodestone working on both repositories, it adds correctness on top of the advice**:
-  +0.125 per task overall (the interval just touches zero) and +0.21 on LibreChat, where Claude
+  +12.5 points overall (the interval just touches zero) and +21 on LibreChat, where Claude
   knows the code less well, with no task lost. Runs are 7% faster and cost per correct answer is
   15% lower.
 - **The repository's review skill is no longer crowded out**: `stacks-pr-review` loaded in 8 of 8
@@ -288,13 +295,13 @@ private code.
 | Median tool calls until the answer was seen | 4 | 2 |
 | Median tokens until the answer was seen | 41k | 18k |
 
-Paired per task, `shipped` / `remind`: **tokens until the answer was seen ×0.67 [×0.50, ×0.87]**
-(10 tasks found in both arms); whole run: cost ×0.95 [×0.85, ×1.06], wall time ×0.97
-[×0.86, ×1.10], tokens ×0.98 [×0.80, ×1.19], tool calls ×1.04 [×0.85, ×1.31].
+Change, `shipped` vs `remind`: **tokens until the answer was seen −33% [−50, −13]**
+(10 tasks found in both arms); whole run: cost −5% [−15, +6], wall time −3%
+[−14%, +10%], tokens −2% [−20, +19], tool calls +4% [−15, +31].
 
 - **On unfamiliar code lodestone finds the answer sooner**: half the tool calls and about a third
   fewer tokens before the answer first appears, a significant difference; on the public
-  repositories it was not faster (×1.22, n.s.).
+  repositories it was not faster (+22%, n.s.).
 - **That saving barely reaches the whole run** (cost −5%, n.s.): finding is a small part of a run;
   reading the code and writing the review or answer dominate.
 - **Correctness is at the ceiling**: Opus with the advice and Grep solved 19 of 20. This codebase
@@ -369,29 +376,29 @@ the previous plugin and binary (`search`, top 8), run alongside on a copy of the
 One run per task (usage limits), write, review and refactor tasks on stacks-core, LibreChat and
 the private repository, Opus 5.5 medium:
 
-| Positives | Old | New | Per task, new − old |
+| Positives | Old | New | New vs old (points) |
 | ---- | ---- | ---- | ---- |
-| All (27) | 23/27 | 25/27 | +0.074 [+0.000, +0.185] |
-| stacks-core | 8/9 | 9/9 | +0.111 |
+| All (27) | 23/27 | 25/27 | +7 [+0, +18] |
+| stacks-core | 8/9 | 9/9 | +11 |
 | LibreChat | 7/9 | 7/9 | 0 |
-| Private | 8/9 | 9/9 | +0.111 |
+| Private | 8/9 | 9/9 | +11 |
 
-| New / old (paired over tasks) | Ratio |
+| Change per run, new vs old | Paired over tasks |
 | ---- | ---- |
-| Tokens | ×0.90 [0.78, 1.06] |
-| Wall time | ×0.96 [0.88, 1.04] |
-| Tool calls | ×0.88 [0.78, 0.98] |
-| Grep calls | ×0.84 [0.72, 0.99] |
-| Cost | ×1.14 [1.04, 1.26] |
+| Tokens | −10% [−22, +6] |
+| Wall time | −4% [−12, +4] |
+| Tool calls | −12% [−22, −2] |
+| Grep calls | −16% [−28, −1] |
+| Cost | +14% [+4, +26] |
 
 - `similar_code_search` was called in 9 of 18 review and refactor runs, never in write runs.
 - The gains are pv1 (review) and sw1 (write); nothing regressed. lr1 and lw3 fail in both arms:
   their answers rank below 24 for the agents' queries.
 - Controls (5 per arm, graded by hand): no reply claimed a false equivalent in either arm.
-- The ×1.14 cost is mostly prompt-cache warmth, not the tools: the old arm's prompt was still
+- The +14% cost is mostly prompt-cache warmth, not the tools: the old arm's prompt was still
   cached from earlier runs, while the new prompt (changed tool schemas) started cold in 9 of 27
   runs (0 in the old arm). The first call's prompt is only about 430 tokens longer. Pricing every
-  run's first call as a warm start gives ×1.04 [0.90, 1.21]. Billed cost per correct answer:
+  run's first call as a warm start gives +4% [−10, +21]. Billed cost per correct answer:
   $0.250 old, $0.263 new.
 
 Offline follow-up on the cost (no agent runs):
@@ -424,11 +431,6 @@ python3 paired.py <out> sit-stacks sit-librechat --arms none,remind,shipped
 
 Retrieval first (`lode bench`): every set matches the doc-passages column of the decision log,
 except one question of the original stacks set at top 24 (79.7% against 81.2%).
-
-**Units.** A gain in correctness is in percentage points: the change in each task's success rate,
-averaged over tasks (+19 points means about one more task in five solved). Cost, tokens and so on
-are a percent change per run, averaged over tasks. Brackets are 95% bootstrap intervals over tasks;
-an interval that excludes 0 is a real difference.
 
 | Positives correct | Opus 5.5 (3 reps) | Sonnet 5.5 (3 reps) | Fable 5.2 (1 rep) |
 | ---- | ---- | ---- | ---- |
