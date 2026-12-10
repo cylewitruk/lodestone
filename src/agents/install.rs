@@ -942,12 +942,13 @@ fn holds_only(dir: &Path, names: &[&str]) -> anyhow::Result<bool> {
 
 /// blake3 of each SKILL.md lodestone has shipped, with `\n` line endings: a skill file lodestone
 /// may overwrite or remove. A test fails until the current one is listed.
-const SHIPPED_SKILLS: [&str; 5] = [
+const SHIPPED_SKILLS: [&str; 6] = [
     "f85f9c394917c983324f0c97ae91ce5f3749f0f54d611d61ada0bb88c77f8503",
     "1de52c75ad8593becdff37119fbd943d79e5c796cce1c9a282af8c82c36afab4",
     "c8f51de035ef5db53a6692ca3c5721065d6a76c43e5bbbaa7f5a5408edd2b903",
     "21831d5b2cc6f40c0ed81580cc088c0b3d916142ad2014145571166c0c1eb9db",
     "7f8217d8f5f2207e2cd0b73ca1ba8e390b69b91cf3d60061d92058ec41e36570",
+    "034c8462c592cf864dfe70a7d5a7e10cbb167d0b63c0ae6f0f959872fbf4777b",
 ];
 
 /// Whether `text` is a SKILL.md lodestone shipped.

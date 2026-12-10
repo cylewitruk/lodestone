@@ -1382,21 +1382,27 @@ fn sessions_search_their_own_worktree_never_another_checkouts() {
         "{reminder}"
     );
     assert_eq!(agy(&stray), json!({}));
-    // The first-prompt hook adds the reminder once, to a session no other hook has reminded.
-    let prompt = |id: Option<&str>| {
+    // Every prompt in a served directory asks for a search; the reminder comes first, once, in a
+    // session no other hook has reminded.
+    let prompt = |cwd: &Path, id: Option<&str>| {
         hook(
             "prompt-submit",
-            json!({ "cwd": core, "session_id": id, "prompt": "hi" }),
+            json!({ "cwd": cwd, "session_id": id, "prompt": "hi" }),
         )
     };
-    assert_eq!(prompt(Some("s1")), "");
-    let first = prompt(Some("s2"));
-    assert!(
-        first.contains("additionalContext") && first.contains("UserPromptSubmit"),
-        "{first}"
-    );
-    assert_eq!(prompt(Some("s2")), "");
-    assert_eq!(prompt(None), "");
+    let asks = |out: &str| {
+        out.contains("UserPromptSubmit") && out.contains("at least one lodestone search")
+    };
+    let reminds = |out: &str| out.contains("indexed by lodestone");
+    let later = prompt(&core, Some("s1"));
+    assert!(asks(&later) && !reminds(&later), "{later}");
+    let first = prompt(&core, Some("s2"));
+    assert!(asks(&first) && reminds(&first), "{first}");
+    let again = prompt(&core, Some("s2"));
+    assert!(asks(&again) && !reminds(&again), "{again}");
+    let anonymous = prompt(&core, None);
+    assert!(asks(&anonymous) && !reminds(&anonymous), "{anonymous}");
+    assert_eq!(prompt(&stray, Some("s3")), "");
     // Each subagent is reminded, whatever its session has had.
     for _ in 0..2 {
         let sub = hook(
