@@ -12,7 +12,7 @@ use std::time::Duration;
 use clap::ValueEnum;
 use serde::Serialize;
 
-use crate::agents::{self, Harness, Scope, State, Target};
+use crate::agents::{self, Harness, Scope, State, Target, UserDirs};
 use crate::api::types::StatusReport;
 use crate::client::{self, Client};
 use crate::config::{Backend, Config, Endpoint};
@@ -187,8 +187,8 @@ pub struct Setup {
     pub config_path: Option<PathBuf>,
     /// The directory whose repository is checked.
     pub cwd: PathBuf,
-    /// The home directory harnesses keep their user config in.
-    pub home: PathBuf,
+    /// Where harnesses keep their user config.
+    pub home: UserDirs,
     /// The `lode` binary installed config should run.
     pub exe: PathBuf,
     /// The running daemon, if one answers.
@@ -417,7 +417,7 @@ fn harness(s: &Setup, h: Harness) -> anyhow::Result<Finding> {
         project,
         exe: s.exe.clone(),
     };
-    let user = target(Scope::User, s.home.clone());
+    let user = target(Scope::User, s.home.home.clone());
     let project = registry::checkout_top(&s.cwd).map(|top| target(Scope::Project, top));
     let t = match project {
         _ if agents::has_lodestone(h, &user) => user,

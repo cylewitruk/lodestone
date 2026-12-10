@@ -23,6 +23,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
+use crate::agents::UserDirs;
 use crate::config::Config;
 use crate::index::mtime_nanos;
 use crate::shell;
@@ -157,17 +158,12 @@ impl Format {
 /// Where a harness keeps its transcripts by default: for Antigravity, the app data directories of
 /// its app and its CLI.
 pub fn default_dirs(h: Format) -> Vec<PathBuf> {
-    let home = dirs::home_dir().unwrap_or_default();
-    let config = |var: &str, dir: &str| {
-        std::env::var_os(var)
-            .map(PathBuf::from)
-            .unwrap_or_else(|| home.join(dir))
-    };
+    let dirs = UserDirs::from_env().unwrap_or_else(|| UserDirs::under(PathBuf::new()));
     match h {
-        Format::Claude => vec![config("CLAUDE_CONFIG_DIR", ".claude").join("projects")],
-        Format::Codex => vec![config("CODEX_HOME", ".codex").join("sessions")],
+        Format::Claude => vec![dirs.claude().join("projects")],
+        Format::Codex => vec![dirs.codex().join("sessions")],
         Format::Antigravity => ["antigravity", "antigravity-cli"]
-            .map(|app| home.join(".gemini").join(app))
+            .map(|app| dirs.gemini().join(app))
             .into(),
     }
 }
