@@ -6,8 +6,8 @@
 </p>
 
 Ask "where in this codebase do we do X?" and get the function, not a grep hit. lodestone indexes
-your repositories locally and gives Claude Code, Codex and you semantic code search in well under
-a second.
+your repositories locally and gives Claude Code, Codex, Antigravity and you semantic code search
+in well under a second.
 
 ## Features
 
@@ -54,7 +54,7 @@ that off.
 ```bash
 cd ~/src/my-repo
 lode register                      # register this repository; indexing starts in the background
-lode install                       # set up Claude Code and/or Codex
+lode install                       # set up every agent CLI on PATH (Claude Code, Codex, Antigravity)
 lode status                        # indexing progress; results are complete once it is done
 lode search "retry an HTTP call with exponential backoff"   # searches the repository you are in
 lode doctor                        # check the setup; prints the fix for anything wrong
@@ -85,8 +85,19 @@ stacks-common/src/util/retry.rs:52:8  lines 52-57  fn RetryReader::read_and_buff
 
 ```bash
 lode install                       # every agent CLI on PATH, for your user
+lode install --client codex        # one harness: claude, codex, antigravity (agy); repeatable
 lode install --scope project       # files to commit in this repository instead
 ```
+
+| Harness | Setup | Once, on first use |
+| ---- | ---- | ---- |
+| Claude Code | `lode install --client claude` | at project scope, approve the `.mcp.json` server |
+| Codex | `lode install --client codex` | trust the hook (`/hooks`); at project scope, trust the project |
+| Antigravity | `lode install --client agy` | headless `agy -p`: allow `mcp(lodestone_lodestone/*)` |
+| Any other MCP client | add `lode mcp` as a stdio server | started outside the repository with no workspace roots: `lode mcp --dir <repo>` |
+
+At user scope, `lode install` writes under `$HOME`, or under `CLAUDE_CONFIG_DIR` and `CODEX_HOME`
+when set.
 
 Agents get three MCP tools:
 
