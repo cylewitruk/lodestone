@@ -1271,11 +1271,12 @@ fn relay_call_in(
         cmd.env("CLAUDE_CODE_SESSION_ID", id);
     }
     cmd.arg("mcp");
-    relay_call_with(cmd, dir, tool, arguments)
+    relay_call_with(cmd, dir, json!({ "name": tool, "arguments": arguments }))
 }
 
-/// Calls one MCP tool through the relay `cmd` starts in `dir`; returns (is_error, text).
-fn relay_call_with(mut cmd: Command, dir: &Path, tool: &str, arguments: Value) -> (bool, String) {
+/// Makes one `tools/call` with `params` through the relay `cmd` starts in `dir`; returns
+/// (is_error, text).
+fn relay_call_with(mut cmd: Command, dir: &Path, params: Value) -> (bool, String) {
     use std::io::{BufRead, BufReader, Write};
 
     let mut relay = cmd
@@ -1295,10 +1296,7 @@ fn relay_call_with(mut cmd: Command, dir: &Path, tool: &str, arguments: Value) -
     );
     rpc_response(&mut lines, 1);
     send(json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }));
-    send(
-        json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {
-        "name": tool, "arguments": arguments } }),
-    );
+    send(json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": params }));
     let out = rpc_response(&mut lines, 2);
     drop(stdin);
     relay.wait().unwrap();
@@ -1665,14 +1663,59 @@ fn mcp_dir_names_the_session_for_a_relay_started_elsewhere() {
         relay_call_with(
             cmd,
             &outside,
-            "semantic_code_search",
-            json!({ "query": "helper_0" }),
+            json!({ "name": "semantic_code_search", "arguments": { "query": "helper_0" } }),
         )
     };
     wait_until("the checkout's index", Duration::from_secs(30), || {
         let (err, text) = search();
         !err && text.contains("core/src/m0.rs")
     });
+    assert!(lode(&home).arg("stop").status().unwrap().success());
+}
+
+#[test]
+fn roots_in_no_registered_worktree_fall_back_to_mcp_dir() {
+    // `helper_2` is in `root` only.
+    let root = git_repo(3);
+    // A registered repository whose `.git` the client names, as headless Antigravity names a
+    // worktree's main clone's.
+    let other = git_repo(2);
+    let home = on_demand_home(3);
+    for r in [&root, &other] {
+        let ok = lode(&home)
+            .args(["--local", "register"])
+            .arg(r)
+            .stdout(Stdio::null())
+            .status()
+            .unwrap()
+            .success();
+        assert!(ok);
+    }
+    let outside = tempdir();
+    let uri = |p: &Path| url::Url::from_file_path(p).unwrap().to_string();
+    let roots = [uri(&tempdir()), uri(&other.join(".git"))];
+    let search = || {
+        let mut cmd = lode(&home);
+        cmd.args(["mcp", "--dir"]).arg(&root);
+        let roots: Vec<Value> = roots.iter().map(|u| json!({ "uri": u })).collect();
+        relay_call_with(
+            cmd,
+            &outside,
+            json!({
+                "name": "semantic_code_search",
+                "arguments": { "query": "helper_2" },
+                "inputResponses": { "roots": { "roots": roots } },
+            }),
+        )
+    };
+    wait_until(
+        "the --dir checkout's index",
+        Duration::from_secs(30),
+        || {
+            let (err, text) = search();
+            !err && text.contains("core/src/m2.rs")
+        },
+    );
     assert!(lode(&home).arg("stop").status().unwrap().success());
 }
 
@@ -2159,13 +2202,16 @@ fn a_relay_outside_the_workspace_searches_the_clients_root() {
     let text = out["content"][0]["text"].as_str().unwrap();
     assert_eq!(out["isError"], false, "{text}");
     assert!(text.contains("core/src/m3.rs"), "{text}");
-    // A client naming no roots must name the repository.
+    // A client naming no roots searches the session's directory, here in no worktree.
     for (id, repo) in [(3, None), (4, Some(Value::Null))] {
         send(id, Some(&[]), repo);
         let out = rpc_response(&mut lines, id)["result"].clone();
         assert_eq!(out["isError"], true, "{out}");
         let text = out["content"][0]["text"].as_str().unwrap();
-        assert!(text.contains("named no workspace roots"), "{text}");
+        assert!(
+            text.contains("not in a worktree lodestone indexes"),
+            "{text}"
+        );
     }
     // Interleaved calls in two roots each search their own.
     let uri = |p: &Path| uri(p).to_string();

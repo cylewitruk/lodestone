@@ -49,8 +49,8 @@ enum Cmd {
     },
     /// MCP server over stdio for agent harnesses: relays to the daemon, starting it if needed.
     Mcp {
-        /// The session's directory when the client names no workspace roots, in place of the
-        /// current directory.
+        /// The session's directory when no client workspace root is in a registered worktree, in
+        /// place of the current directory.
         #[arg(long)]
         dir: Option<PathBuf>,
     },

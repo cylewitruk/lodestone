@@ -3,11 +3,12 @@
 //! session lasts, and relays tool calls; a call without `repo` searches that worktree.
 //!
 //! A client on MCP `2026-07-28` or later that has roots is asked for them with each call, which then
-//! searches the first (Antigravity starts the server in its plugin directory, and may serve several
-//! workspaces from it); each root has a lease of its own. Otherwise the session's directory is the
-//! one its hooks recorded (see [`marker`]) when Claude Code names the session
-//! (`CLAUDE_CODE_SESSION_ID`): Claude Code in the desktop app starts MCP servers in the main checkout
-//! of a worktree session. Failing both, it is `--dir`, else this process's directory.
+//! searches the first in a registered worktree (Antigravity starts the server in its plugin
+//! directory, and may serve several workspaces from it); each root has a lease of its own. Failing
+//! that, the session's directory is the one its hooks recorded (see [`marker`]) when Claude Code
+//! names the session (`CLAUDE_CODE_SESSION_ID`): Claude Code in the desktop app starts MCP servers
+//! in the main checkout of a worktree session. Failing both, it is `--dir`, else this process's
+//! directory.
 
 use std::mem;
 use std::path::{Path, PathBuf};
@@ -40,8 +41,6 @@ const RENEW: Duration = Duration::from_secs(30);
 const LOCALITY_WAIT: Duration = Duration::from_secs(2);
 /// Claude Code's id for the session that started this process.
 const SESSION_ENV: &str = "CLAUDE_CODE_SESSION_ID";
-/// A call's error when its client named no roots, and the call no `repo`.
-const NO_ROOTS: &str = "the client named no workspace roots; pass `repo`";
 /// The key of the roots request in a call's input requests and responses.
 const ROOTS_INPUT: &str = "roots";
 /// A call's error while lodestone is disabled. It steers agents away from `lode enable` and
@@ -118,9 +117,27 @@ impl Daemon {
         Ok(())
     }
 
+    /// Leases the first of the client's `roots` in a registered worktree, as (lease id, root);
+    /// `None` when none is in one.
+    fn lease_root(
+        &self,
+        c: &Client,
+        local_only: bool,
+        roots: &[PathBuf],
+    ) -> anyhow::Result<Option<(String, PathBuf)>> {
+        for root in roots {
+            let id = self.root_session(root);
+            if self.lease(c, local_only, &id, root)? {
+                return Ok(Some((id, root.clone())));
+            }
+        }
+        Ok(None)
+    }
+
     /// Takes or renews lease `id` on `dir` from `c`'s daemon (only one keeping code on this
-    /// machine, when `local_only`), noting whether it keeps code on this machine.
-    fn lease(&self, c: &Client, local_only: bool, id: &str, dir: &Path) -> anyhow::Result<()> {
+    /// machine, when `local_only`), noting whether it keeps code on this machine. Returns whether
+    /// `dir` is in a registered worktree.
+    fn lease(&self, c: &Client, local_only: bool, id: &str, dir: &Path) -> anyhow::Result<bool> {
         let req = SessionRequest {
             id: id.to_string(),
             cwd: dir.to_string_lossy().into_owned(),
@@ -132,7 +149,7 @@ impl Daemon {
             c.session(&req)?
         };
         self.set_local(resp.local);
-        Ok(())
+        Ok(resp.repo.is_some())
     }
 
     fn set_local(&self, local: Option<bool>) {
@@ -223,8 +240,8 @@ impl ServerHandler for Relay {
     }
 
     /// Asks the client for its roots first, when [`offers_roots`]: the client calls again with
-    /// them. Each call asks, since a client may serve sessions in several workspaces. A client
-    /// that names no roots must name the call's `repo`.
+    /// them. Each call asks, since a client may serve sessions in several workspaces. A call whose
+    /// roots are in no registered worktree searches the session's directory.
     async fn call_tool(
         &self,
         request: CallToolRequestParams,
@@ -241,14 +258,7 @@ impl ServerHandler for Relay {
         if roots.is_none() && offers_roots(&context) {
             return Ok(ask_roots().into());
         }
-        let root = roots.and_then(first_root);
-        let names_repo = request
-            .arguments
-            .as_ref()
-            .is_some_and(|a| a.get("repo").is_some_and(|r| r.is_string()));
-        if roots.is_some() && root.is_none() && !names_repo {
-            return Ok(CallToolResult::error(vec![ContentBlock::text(NO_ROOTS)]).into());
-        }
+        let roots = roots.map(workspace_roots).unwrap_or_default();
         // Fixed when the call is accepted: a re-list while it waits does not loosen it.
         let local_only = d.listed_local();
         let req = ToolRequest {
@@ -259,12 +269,8 @@ impl ServerHandler for Relay {
         };
         let out = tokio::task::spawn_blocking(move || {
             d.with_client(local_only, |c| {
-                let (session, dir) = match &root {
-                    Some(root) => {
-                        let id = d.root_session(root);
-                        d.lease(c, local_only, &id, root)?;
-                        (id, root.clone())
-                    }
+                let (session, dir) = match d.lease_root(c, local_only, &roots)? {
+                    Some(found) => found,
                     None => {
                         d.follow_dir(c, local_only)?;
                         (d.session.clone(), d.dir())
@@ -322,12 +328,19 @@ fn ask_roots() -> InputRequiredResult {
     )]))
 }
 
-/// The path of the first root in a client's `roots/list` result.
+/// The paths of a client's `roots/list` result, in order, but for any inside a `.git` directory:
+/// never a workspace, though in its checkout (headless Antigravity names a worktree's main clone's).
 #[expect(deprecated, reason = "roots are how Antigravity names its workspace")]
-fn first_root(result: &serde_json::Value) -> Option<PathBuf> {
-    let result = ListRootsResult::deserialize(result).ok()?;
-    let root = result.roots.first()?;
-    Some(file_url::local_path(&root.uri))
+fn workspace_roots(result: &serde_json::Value) -> Vec<PathBuf> {
+    let Ok(result) = ListRootsResult::deserialize(result) else {
+        return Vec::new();
+    };
+    result
+        .roots
+        .iter()
+        .map(|r| file_url::local_path(&r.uri))
+        .filter(|p| !p.components().any(|c| c.as_os_str() == ".git"))
+        .collect()
 }
 
 /// Serves the relay on stdin/stdout until the harness closes it, then releases the leases. `dir`
