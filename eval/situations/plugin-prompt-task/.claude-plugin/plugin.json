@@ -1,0 +1,1 @@
+{"name": "lodestone", "version": "0.1.0", "description": "Eval variant: the shipped plugin plus a line at each prompt naming the lodestone search that fits the task (diff: similar_code_search; otherwise semantic_code_search)."}

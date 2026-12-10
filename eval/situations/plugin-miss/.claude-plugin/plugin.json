@@ -1,0 +1,5 @@
+{
+  "name": "lodestone",
+  "version": "0.1.0",
+  "description": "Eval variant of the lodestone plugin: the shipped reminder and skill plus a tip not to treat a missed search as proof of absence."
+}

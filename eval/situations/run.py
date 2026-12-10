@@ -7,6 +7,7 @@ Usage: run.py <out-dir> --repo <corpus> --port <daemon port>
               [--only id,id] [--socket <daemon socket>] [--tools Bash,Read,Skill] [--allow Bash]
 
 Transcripts land in <out-dir>/<situation>/<arm>/<id>.r<rep>.jsonl; existing ones are skipped.
+Each run is checked as it finishes (`health.py`); problems follow `WARN` on its status line.
 """
 import argparse
 import json
@@ -15,6 +16,8 @@ import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+
+from health import issues
 
 HERE = Path(__file__).resolve().parent
 EVAL = HERE.parent
@@ -120,6 +123,9 @@ def run_one(args, situation: str, arm: str, t: dict, rep: int) -> None:
         proc = subprocess.run(cmd, cwd=args.repo, stdout=fh, stderr=subprocess.PIPE, env=env, timeout=600)
     tmp.rename(out)
     status = "ok" if proc.returncode == 0 else f"rc={proc.returncode} {proc.stderr.decode()[-200:]}"
+    problems = issues(out, arm)
+    if problems:
+        status += " WARN " + "; ".join(problems)
     print(f"{situation} {arm} {t['id']} r{rep} {status}", flush=True)
 
 

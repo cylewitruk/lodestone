@@ -305,23 +305,25 @@ UserPromptSubmit and SubagentStart for Claude Code; SessionStart for Codex). The
 existing code, then points at lodestone, and fires only when a daemon serves the session's
 repository (or folder).
 
-**v0.1.5, 28 tasks on stacks-core and LibreChat, Opus 5.5, 72 positive runs per arm**
-([details](../eval/situations/README.md#re-run-of-v015-three-models-sit-json)):
+**v0.1.5, 28 tasks on stacks-core and LibreChat, Opus 5.5 at medium effort, 72 positive runs per arm**
+([details](../eval/situations/README.md#re-run-of-v015-three-models-two-effort-levels-sit-json)):
 
 | Arm | Correct | Cost per correct answer |
 | ---- | ---- | ---- |
 | No reminder | 37/72 (51%) | $0.411 |
 | Advice only (the same reminder text, no lodestone) | 52/72 (72%) | $0.307 |
-| Advice + lodestone (plugin) | **66/72 (92%)** | $0.255 |
+| Advice + lodestone (plugin) | **66/72 (92%)** | $0.236 |
 
-Plugin against advice only: +19 percentage points [+8, +33], no task lost, on both
-repositories. Sonnet 5.5 and Fable 5.2 gain mostly from the advice: lodestone adds +4 points
-(not significant) and +12 [0, +25]. Cost per correct answer is lowest with the plugin for every
-model. Priced as tasks inside an already-cached session, Opus and Sonnet runs cost the same in
-both arms and Fable's 16% more; peak context grows about 10%, mostly the ~1.7k tokens of tool
-schemas, reminder and skill listing. On a private 185k-line Rust workspace (v0.1.0),
-correctness was at the ceiling in both arms, but lodestone found the answer with half the tool
-calls and a third fewer tokens.
+Plugin against advice only: +19 percentage points [+8, +33] at medium effort and +15 [+3, +31]
+at high, no task lost at medium. Sonnet 5.5 gains +14 [+1, +28] at high effort, where it uses
+lodestone in 62% of runs, but only +6 (not significant) at medium, where it does in 35%; Fable 5.2
+gains +12 at medium and ties at high, where the advice alone reaches 92%. Priced as tasks inside
+an already-cached session, runs cost −11% to +11% of advice-only runs, cost per correct answer is
+lowest with the plugin in 7 of 8 model and effort sets, and peak context grows 2–9%, mostly the
+~1.7k tokens of tool schemas, reminder and skill listing. A tip not to treat a missed search as
+proof of absence helped Fable at medium effort and leaned negative for Sonnet, so it is not
+shipped. On a private 185k-line Rust workspace (v0.1.0), correctness was at the ceiling in both
+arms, but lodestone found the answer with half the tool calls and a third fewer tokens.
 
 Why it is shaped this way (Sonnet, stacks-core, 624 runs unless noted):
 

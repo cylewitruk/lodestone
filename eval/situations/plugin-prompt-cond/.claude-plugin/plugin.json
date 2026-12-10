@@ -1,0 +1,1 @@
+{"name": "lodestone", "version": "0.1.0", "description": "Eval variant: the shipped plugin plus a conditional line at each prompt asking for a lodestone search when the task involves code."}

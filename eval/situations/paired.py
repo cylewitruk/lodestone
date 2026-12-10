@@ -25,7 +25,8 @@ sys.path.insert(0, str(HERE))
 from run import tasks  # noqa: E402
 from score import grade, parse  # noqa: E402
 
-PAIRS = [("shipped", "remind"), ("shipped", "none"), ("remind", "none")]
+PAIRS = [("shipped", "remind"), ("shipped", "none"), ("remind", "none"),
+         ("tip", "shipped"), ("tip", "remind"), ("tip", "none")]
 RATIOS = ["cost", "warm", "peak", "secs", "calls", "greps", "reads"]
 KINDS = ["inputTokens", "cacheCreationInputTokens", "cacheReadInputTokens", "outputTokens"]
 

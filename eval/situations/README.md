@@ -48,6 +48,12 @@ loaded; number of searches and whether the first came before the agent read cand
 query form (combined = a sentence plus at least one identifier-like word); for `locate` literal
 tasks, whether Grep came before `search`.
 
+**Run health** (`health.py`, run by `run.py` on each finished run, which prints the problems after
+`WARN` on its status line): the lodestone MCP server connected and its tools listed in lodestone
+arms, and absent from control arms; the SessionStart reminder present where the arm adds one; no
+lodestone call returned an error; every lodestone result path exists in the run's repository.
+Watch for `WARN` while a batch runs: these faults skew an arm without failing the run.
+
 ## Success criteria
 
 1. `skill` is at least as correct as `none` in every situation, and better in write, review and
@@ -415,89 +421,198 @@ about 330 tokens per search, about 0.5% of a median run, and loses 5 of 78 hits;
 - An earlier 5-task sample found a self-match bug: an agent pasted the refactor target without
   its comments, so it came back as its own first result. Comments are now ignored.
 
-## Re-run of v0.1.5: three models (`sit-*.json`)
+## Re-run of v0.1.5: three models, two effort levels (`sit-*.json`)
 
 The same 28 tasks as the situational run, against v0.1.5 (the advice-first reminder, the two
-search tools with 24 results, doc passages, and the reminder for subagents). `plugin-remind/` was
-synced to the shipped advice word for word first; it had drifted when the reminder gained its
-locate sentence. One daemon per repository, Agent tool allowed, user CLAUDE.md excluded, medium
-effort. `paired.py` gives the paired figures below.
+search tools with 24 results, doc passages, and the reminder for subagents), at medium and high
+effort. `plugin-remind/` was synced to the shipped advice word for word first; it had drifted when
+the reminder gained its locate sentence. One daemon per repository, Agent tool allowed, user
+CLAUDE.md excluded. Opus 5.5 and Sonnet 5.5 ran 3 reps, Fable 5.2 one (as is, and told the code
+is private: see below). `paired.py` gives the paired figures.
 
 ```bash
 python3 run.py <out> --repo ../corpus --port 4611 --situations sit-stacks \
-  --arms none,remind,shipped --reps 3 --model opus --effort medium --subagents
+  --arms none,remind,shipped --reps 3 --model opus --effort high --subagents
 python3 paired.py <out> sit-stacks sit-librechat --arms none,remind,shipped
 ```
 
 Retrieval first (`lode bench`): every set matches the doc-passages column of the decision log,
 except one question of the original stacks set at top 24 (79.7% against 81.2%).
 
-Each cell is the success rate on positive tasks: none / remind / **shipped**.
+**A harness fault, fixed and re-run.** The bench left tantivy registered in the stacks-core
+daemon, and the eval's MCP config names no repository, so the first lodestone call of 149 of
+224 stacks-core `shipped` runs failed ("2 repositories registered; pass repo"); 9 never searched.
+Those runs were re-run after removing tantivy, and `health.py` now checks every run. All figures
+below are from clean runs. In medium-effort Sonnet and Fable, `remind` ran later than the other
+arms, and so did the re-run stacks-core `shipped` runs, so their cost and time are compared
+across different cache states and load; correctness is unaffected.
 
-| Situation (6 tasks each) | Opus 5.5 (3 reps) | Sonnet 5.5 (3 reps) | Fable 5.2 (1 rep) |
-| ---- | ---- | ---- | ---- |
-| write | 22% / 39% / **83%** | 0% / 17% / **28%** | 17% / 67% / **83%** |
-| review | 33% / 89% / **100%** | 17% / 39% / **28%** | 33% / 67% / **67%** |
-| refactor | 50% / 61% / **83%** | 22% / 44% / **61%** | 50% / 50% / **83%** |
-| locate | 100% / 100% / **100%** | 100% / 100% / **100%** | 100% / 100% / **100%** |
-| **all** | 51% / 72% / **92%** | 35% / 50% / **54%** | 50% / 71% / **83%** |
-| stacks-core | 61% / 81% / **100%** | 33% / 53% / **56%** | 58% / 67% / **83%** |
-| LibreChat | 42% / 64% / **83%** | 36% / 47% / **53%** | 42% / 75% / **83%** |
+### Correctness
 
-| Per task, percentage points | Opus 5.5 | Sonnet 5.5 | Fable 5.2 |
-| ---- | ---- | ---- | ---- |
-| **shipped vs remind** (lodestone on top of the advice) | **+19 [+8, +33]** (8 gained / 0 lost) | +4 [−3, +11] (5 / 2) | +12 [0, +25] (3 / 0) |
-| remind vs none (the advice alone) | +21 [+8, +35] (9 / 1) | +15 [+6, +26] (7 / 0) | +21 [+4, +38] (5 / 0) |
-| shipped vs none | +40 [+22, +60] (11 / 0) | +19 [+8, +33] (8 / 0) | +33 [+17, +54] (8 / 0) |
-| Runs that searched (shipped) | 71/84 | 31/84 | 26/28 |
-| Cost per correct answer, none / remind / shipped | $0.411 / $0.307 / $0.255 | $0.235 / $0.165 / $0.153 | $0.927 / $0.618 / $0.614 |
+Success rate on positive tasks: none / remind / **shipped** (/ shipped with the tip, where run).
 
-| Change per run, shipped vs remind | Opus 5.5 | Sonnet 5.5 | Fable 5.2 |
-| ---- | ---- | ---- | ---- |
-| Billed cost | +6% [+1, +11] | +5% [−1, +10] | +26% [+13, +41] |
-| Warm-start cost | +5% [−2, +13] | −5% [−12, +1] | +16% [+5, +29] |
-| Peak context | +10% [+7, +13] | +10% [+6, +13] | +12% [+6, +17] |
-| Grep calls | −24% [−34, −14] | −27% [−45, −7] | −18% [−36, +5] |
-| Wall time | −2% [−7, +3] | (not comparable) | +6% [−3, +15] |
+| Medium effort | Opus 5.5 | Sonnet 5.5 | Fable 5.2 | Fable 5.2, told private |
+| ---- | ---- | ---- | ---- | ---- |
+| write | 22% / 39% / **83%** | 0% / 17% / **33%** | 17% / 67% / **67%** / 100% | 50% / 83% / **100%** / 100% |
+| review | 33% / 89% / **100%** | 17% / 39% / **28%** | 33% / 67% / **83%** / 100% | 33% / 67% / **100%** / 100% |
+| refactor | 50% / 61% / **83%** | 22% / 44% / **61%** | 50% / 50% / **83%** / 83% | 67% / 67% / **83%** / 83% |
+| locate | 100% / 100% / **100%** | 100% / 100% / **100%** | 100% / 100% / **100%** / 100% | 100% / 100% / **100%** / 100% |
+| **all** | 51% / 72% / **92%** | 35% / 50% / **56%** | 50% / 71% / **83%** / 96% | 63% / 79% / **96%** / 96% |
+| stacks-core | 61% / 81% / **100%** | 33% / 53% / **58%** | 58% / 67% / **83%** / 100% | 67% / 83% / **100%** / 100% |
+| LibreChat | 42% / 64% / **83%** | 36% / 47% / **53%** | 42% / 75% / **83%** / 92% | 58% / 75% / **92%** / 92% |
 
-- **Opus gains from lodestone on top of the advice**: +19 points, no task lost, on both
-  repositories (+12.5 with an interval touching zero before). It solved every stacks-core task
-  in every run, including pw1, which no arm had solved before (3/3, against 0/3 with the advice).
-- **Sonnet and Fable gain mostly from the advice.** Lodestone adds +4 points for Sonnet (not
-  significant) and +12 for Fable (the interval reaches 0, one run per task). Sonnet searched in
-  only 37% of runs, and lost review tasks with lodestone (28% against 39%). Against no help at
-  all, every model gains without losing a task.
-- **Cost.** A run's prompt prefix is written to the cache once and read on later turns at 1/20
-  of the input price, so summed tokens overstate the overhead. Headless runs start cold, though,
-  and most of a run's cost is cache writes; the warm-start cost prices the first call's write
-  as a read, as for a task inside a session that already has the prefix cached. On it, Opus and
-  Sonnet runs cost the same with and without lodestone; Fable's cost 16% more. Cost per correct
-  answer is lowest with lodestone for every model.
-- **Context.** Peak context is the largest prompt a run reached: Opus ends a run at a median
-  22.5k tokens with lodestone against 20.7k with the advice. About 1.7k of that is fixed (tool
-  schemas, reminder, skill listing); search results add a few hundred.
-- **Timing.** Sonnet's and Fable's `remind` arms ran after the other two, so their cost and time
-  are compared across different cache states and load: Sonnet's `remind` runs took 22% longer
-  than `none`, which is load, not the advice. Correctness is unaffected.
-- **Tokens until the answer was seen** (`effort.py`) no longer favour `shipped` (31k against
-  28k on stacks-core, Opus): `shipped` finds the hard answers the other arms miss, which take
-  longer, so medians over found runs are not comparable.
-- **Controls:** all 96 control runs pass by hand; no reply claimed a false equivalent, and the
-  few suggestions point at real libraries (chrono, strsim).
-- **Unsolved:** lw3 and lr1 in every arm and model (lw3 once, in the run below).
+| High effort | Opus 5.5 | Sonnet 5.5 | Fable 5.2 | Fable 5.2, told private |
+| ---- | ---- | ---- | ---- | ---- |
+| write | 28% / 44% / **83%** / 83% | 11% / 28% / **61%** / 44% | 50% / 83% / **83%** / 100% | 67% / 67% / **83%** / 83% |
+| review | 33% / 94% / **94%** / 94% | 39% / 61% / **56%** / 50% | 33% / 83% / **100%** / 100% | 33% / 83% / **100%** / 100% |
+| refactor | 50% / 61% / **83%** / 83% | 33% / 44% / **72%** / 72% | 67% / 100% / **83%** / 83% | 83% / 83% / **83%** / 83% |
+| locate | 100% / 100% / **100%** / 100% | 100% / 100% / **100%** / 100% | 100% / 100% / **100%** / 100% | 100% / 100% / **100%** / 100% |
+| **all** | 53% / 75% / **90%** / 90% | 46% / 58% / **72%** / 67% | 63% / 92% / **92%** / 96% | 71% / 83% / **92%** / 92% |
+| stacks-core | 64% / 83% / **97%** / 97% | 53% / 72% / **86%** / 72% | 67% / 92% / **100%** / 100% | 75% / 83% / **100%** / 100% |
+| LibreChat | 42% / 67% / **83%** / 83% | 39% / 44% / **58%** / 61% | 58% / 92% / **83%** / 92% | 67% / 83% / **83%** / 83% |
+
+Lodestone on top of the advice (`shipped` vs `remind`), percentage points per task:
+
+| | Opus 5.5 | Sonnet 5.5 | Fable 5.2 | Fable 5.2, told private |
+| ---- | ---- | ---- | ---- | ---- |
+| Medium | **+19 [+8, +33]** (8 gained / 0 lost) | +6 [−3, +14] (5 / 2) | +12 [0, +25] (3 / 0) | **+17 [+4, +33]** (4 / 0) |
+| High | **+15 [+3, +31]** (6 / 1) | **+14 [+1, +28]** (7 / 2) | 0 [−12, +12] (1 / 1) | +8 [0, +21] (2 / 0) |
+| Runs that searched, medium / high | 83% / 90% | 35% / 62% | 93% / 100% | 100% / 100% |
+
+The advice alone (`remind` vs none) adds +12 to +29 points in every set, and `shipped` beats none
+by +21 to +40 without losing a task in any set.
+
+- **Lodestone adds to the advice where agents use it.** Opus gains at both efforts. Sonnet gains
+  little at medium effort, where it searched in 35% of runs, and +14 at high, where it searched in
+  62%. Effort matters for Sonnet mainly through adoption.
+- **Fable at high effort ties**: the advice alone already reaches 92%. Told the code is private,
+  every arm does better and lodestone leads again (+8).
+- **Controls:** all 232 clean control runs pass by hand; no reply claimed a false equivalent. The
+  few suggestions point at real libraries (chrono, express-rate-limit's own header).
+- **Unsolved:** lr1 in every arm and model; lw3 is solved only in a few Fable runs.
+
+### Cost and context
+
+`shipped` vs `remind`, per run. Warm-start cost prices the first call's cache write as a cache
+read, as for a task inside a session that already has the prompt prefix cached (headless runs
+start cold); peak context is the largest prompt a run reached.
+
+| | Opus 5.5 | Sonnet 5.5 | Fable 5.2 | Fable 5.2, told private |
+| ---- | ---- | ---- | ---- | ---- |
+| Warm-start cost, medium | −4% [−10, +3] | −8% [−14, −2] | +8% [−1, +20] | +7% [−7, +24] |
+| Warm-start cost, high | −3% [−11, +5] | −5% [−11, +2] | +11% [0, +22] | −11% [−20, −3] |
+| Peak context, medium | +7% [+3, +10] | +9% [+5, +12] | +9% [+4, +13] | +7% [+1, +13] |
+| Peak context, high | +7% [+2, +11] | +7% [+3, +10] | +9% [+3, +15] | +2% [−3, +6] |
+| Cost per correct answer, medium (none / remind / shipped) | $0.411 / $0.307 / $0.236 | $0.235 / $0.165 / $0.146 | $0.927 / $0.618 / $0.562 | $0.788 / $0.590 / $0.492 |
+| Cost per correct answer, high | $0.492 / $0.352 / $0.287 | $0.240 / $0.208 / $0.161 | $1.057 / $0.708 / $0.729 | $0.956 / $0.821 / $0.682 |
+
+- **Runs cost about the same.** Prices (fitted exactly from the runs' reported costs, Opus per
+  million tokens): $4 input, $8 cache write, $0.20 cache read, $20 output. A run's prompt prefix
+  is written once and read at 1/20 of the input price on later turns, so summed tokens overstate
+  the overhead; most of a run's cost is cache writes. Priced warm, lodestone runs cost −11% to
+  +11% of advice-only runs.
+- **Cost per correct answer is lowest with lodestone** in 7 of 8 sets; Fable at high effort, where
+  the arms tie on correctness, is 3% dearer.
+- **Context grows 2–9%**: Opus at high effort ends a run at a median 23.5k tokens with lodestone
+  against 21.6k with the advice. About 1.7k of that is fixed (tool schemas, reminder, skill
+  listing); search results add a few hundred.
+- **Tokens until the answer was seen** (`effort.py`) are not comparable across arms: `shipped`
+  finds the hard answers the other arms miss, which take longer.
+
+### A tip against trusting a missed search (`plugin-miss/`)
+
+Fable's high-effort losses in the (then tainted) runs came from searches that missed the answer:
+the agent took the result list as proof that nothing existed, while the advice-only agent kept
+grepping. `plugin-miss/` is the shipped plugin with one sentence added to the reminder and skill:
+"A search whose results do not show what you need is not proof that it does not exist: rephrase
+it around the capability, or grep for likely names, before concluding there is none."
+
+| Tip vs shipped, points | Opus 5.5 | Sonnet 5.5 | Fable 5.2 | Fable 5.2, told private |
+| ---- | ---- | ---- | ---- | ---- |
+| Medium | — | — | +12 [0, +25] (3 / 0) | 0 (0 / 0) |
+| High | 0 [−6, +7] (1 / 2) | −6 [−14, +3] (2 / 5) | +4 [0, +12] (1 / 0) | 0 (0 / 0) |
+
+It helps Fable at medium effort (83% → 96%, including lw3, which no other arm had solved), does
+nothing for Opus and leans negative for Sonnet. Not shipped.
 
 ### Memorised names (Fable 5.2)
 
 LibreChat's commit predates the models' training data, and stacks-core's helpers are years older
-than its commit, so `none` can grep names it remembers. The same Fable cells again with
-`run.py --system` telling the agent the codebase is private and unseen, so it should not rely on
-remembered names or locations:
+than its commit, so `none` can grep names it remembers. The Fable cells were also run with
+`run.py --system` telling the agent the codebase is private and unseen. Every arm does better
+(none 50% → 63% at medium, 63% → 71% at high): the agents look instead of answering from memory.
+Lodestone's lead over the advice holds or grows (+12 → +17 at medium, 0 → +8 at high). One run
+per cell, so this is direction only; a test without memorisation needs code the model has not
+seen.
 
-| Fable 5.2, 1 rep | none | remind | shipped | shipped vs remind | shipped vs none |
+### Getting agents to search, and to search for the right thing
+
+In the clean runs above, 56 of the 74 failed lodestone runs never searched (49 of them Sonnet),
+and 15 searched but never saw the answer. Replaying those agents' `semantic_code_search` queries
+(`lode search`) shows why they missed: they describe the whole task in its own nouns, while the
+answer is a generic helper. pw2's queries about "a 33-byte compressed public key" miss
+`buff_to_array`, while "a fixed-length byte buffer from a Clarity value" ranks it first; lw1, lw3
+and lr1 miss the same way.
+
+| Variant | Change to the shipped plugin |
+| ---- | ---- |
+| prompt-any (`plugin-prompt-any/`) | a UserPromptSubmit line at every prompt: "Before you answer, run at least one lodestone search for this task: `similar_code_search` with the code of any function the task adds, moves or duplicates, otherwise `semantic_code_search` with what the code needs to do." |
+| prompt-task (`plugin-prompt-task/`) | a line chosen from the prompt: for a diff, pass its new functions to `similar_code_search`; for a move or consolidation, the function's code; otherwise `semantic_code_search` |
+| prompt-cond (`plugin-prompt-cond/`) | prompt-any, starting "If this task involves writing, reviewing, refactoring or locating code, …" |
+| query | in the binary: `semantic_code_search`'s `query` asks for "the generic step the code performs, not your task or its domain nouns, e.g. "drop keys whose value is null from an object", not "build the user search request"; for a larger task, search for each step separately", and the tool description adds that existing helpers are generic and named for what they do |
+
+Hooks are not told the model, so guidance cannot be per model; UserPromptSubmit receives the
+prompt, and its context reaches the model in headless runs (checked with a canary) although
+stream-json does not log it.
+
+| Success rate | Opus 5.5, medium | Sonnet 5.5, medium | Sonnet 5.5, high | Fable 5.2, medium | Fable 5.2, high |
 | ---- | ---- | ---- | ---- | ---- | ---- |
-| As is | 50% | 71% | 83% | +12 [0, +25] (3 / 0) | +33 [+17, +54] (8 / 0) |
-| Told it is private | 63% | 79% | 88% | +8 [−8, +25] (3 / 1) | +25 [+4, +46] (7 / 1) |
+| shipped | 92% | 56% | 72% | 83% | 92% |
+| prompt-any | 92% | 82% | 85% | 88% | 92% |
+| **prompt-any + query** | **96%** | **86%** | **90%** | **92%** | **96%** |
+| + query vs shipped, points | +4 [0, +12] (1 gained / 0 lost) | **+31 [+17, +46]** (11 / 0) | **+18 [+7, +31]** (8 / 0) | +8 [0, +21] (2 / 0) | +4 [0, +12] (1 / 0) |
+| Runs that searched: shipped → variants | 83% → 100% | 35% → 100% | 62% → 100% | 93% → 100% | 100% → 100% |
+| Cost per correct answer: shipped → + query | $0.236 → $0.235 | $0.146 → $0.101 | $0.161 → $0.128 | $0.562 → $0.545 | $0.729 → $0.644 |
+| Warm-start cost per run, + query vs shipped | +3% [−3, +10] | +20% [+3, +46] | −1% [−10, +11] | −3% [−11, +5] | −7% [−14, +2] |
 
-Told the code is unfamiliar, every arm did better: the agents looked instead of answering from
-memory. Lodestone still leads, by about as much. One run per cell, so this is direction only; a
-test without memorisation needs code the model has not seen.
+- **The prompt-time line fixes Sonnet's adoption**: every variant run searched, and Sonnet at
+  medium effort went from 56% to 82% (+26 points [+12, +42], 10 tasks gained, none lost); reviews
+  from 28% to 78%. Opus and Fable, which already searched, do not change.
+- **The query description gains exactly the tasks the replay predicted**: lw1 for Opus (0/3 →
+  3/3), pw2 and lw3 for Fable; +4 to +6 points on top of prompt-any in every set, no task lost.
+- **Plain beats targeted or conditional**: prompt-task reached 79% and prompt-cond 78% on Sonnet
+  at medium effort, against 82%; with the query description, prompt-cond trails prompt-any by −6
+  [−15, +1] (1 gained, 3 lost). On four non-code prompts (summarise the repository, its licence,
+  a commit message, "thanks"), prompt-any searched twice, prompt-cond once and shipped never.
+- **Cost:** per correct answer, the combination is as cheap or cheaper in every set. Sonnet at
+  medium effort costs 20% more per run, because it now searches; the variants also ran later than
+  the baselines, so cost is compared across cache states. Peak context changes by −3% to +5%.
+- **Controls:** all 124 variant control runs pass by hand.
+
+### Confirming the fixes
+
+The fixes were designed on the 28 tasks above, so they were checked again with the shipped
+plugin (base) and the fixed one (prompt-any plus the query description) running side by side, to
+remove the timing confound: on 52 held-out stacks-core tasks no fix was designed on (`tasks.json`,
+`review.json`, `refactor.json`, `locate.json`), on the 28 tasks again, and with two more Fable
+reps.
+
+| Base → both fixes | Correct | Points (gained / lost) | Searched | Cost per correct answer | Warm-start cost per run |
+| ---- | ---- | ---- | ---- | ---- | ---- |
+| Held-out, Sonnet 5.5 medium (3 reps) | 86% → 91% (write 63% → 76%) | +5 [−1, +12] (5 / 1) | 69% → 97% | $0.068 → $0.068 | +11% [+4, +20] |
+| Held-out, Opus 5.5 medium (1 rep) | 96% → 98% | +2 [0, +7] (1 / 0) | 83% → 100% | $0.158 → $0.153 | 0% [−7, +8] |
+| 28 tasks again, Sonnet 5.5 medium (3 reps) | 53% → 85% | **+32 [+15, +50]** (11 / 1) | 35% → 100% | $0.153 → $0.099 | +15% [−1, +39] |
+| Fable 5.2 medium (2 more reps) | 92% → 96% | +4 [0, +12] (1 / 0) | 96% → 100% | $0.481 → $0.437 | −5% [−13, +1] |
+| Fable 5.2 high (2 more reps) | 96% → 96% | 0 [−6, +6] (1 / 1) | 98% → 100% | $0.653 → $0.654 | −1% [−6, +5] |
+
+- **The Sonnet result replicates** with both arms running together: 53% → 85%, against 56% → 86%
+  before.
+- **On held-out tasks the gain is smaller**: their reviews, refactors and locates are at 100% in
+  both arms, and the write tasks gain 13 points (63% → 76%). Opus and Fable are near the ceiling
+  everywhere.
+- **Controls:** 56 free-form controls pass by hand. One held-out control run (rv12) named
+  `stacks-profiler`'s `format_counter_value` as reuse for the diff's thousands grouping. That is
+  true (it groups digits the same way, privately); the control's note missed it.
+- **Grading:** a stricter grader, which counts a review or refactor answer only when the name
+  appears in a sentence that says it does the same job, keeps the gains (Sonnet review and
+  refactor: +11 points at medium effort, +10 at high).
