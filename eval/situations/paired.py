@@ -1,0 +1,132 @@
+#!/usr/bin/env python3
+"""Paired comparison of arms over tasks: correctness differences and whole-run ratios, with 95%
+bootstrap intervals over tasks.
+
+Usage: paired.py <out-dir> <situation> [<situation> ...] [--arms none,remind,shipped]
+
+Free-form control tasks have no automatic grade (None); check those replies by hand.
+"""
+import argparse
+import math
+import random
+import statistics
+import sys
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+from run import tasks  # noqa: E402
+from score import grade, parse  # noqa: E402
+
+PAIRS = [("shipped", "remind"), ("shipped", "none"), ("remind", "none")]
+RATIOS = ["cost", "tokens", "secs", "calls", "greps", "reads"]
+
+
+def mean(xs: list[float]) -> float:
+    return sum(xs) / len(xs)
+
+
+def boot(vals: list[float], n: int = 10000) -> tuple[float, float]:
+    """95% bootstrap interval of the mean."""
+    xs = sorted(mean([random.choice(vals) for _ in vals]) for _ in range(n))
+    return xs[int(0.025 * n)], xs[int(0.975 * n)]
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("out", type=Path)
+    ap.add_argument("situations", nargs="+")
+    ap.add_argument("--arms", default="none,remind,shipped")
+    args = ap.parse_args()
+    arms = args.arms.split(",")
+    pairs = [(a, b) for a, b in PAIRS if a in arms and b in arms]
+    random.seed(1)
+
+    runs: dict[tuple[str, str], dict[str, list[dict]]] = {}  # (situation, task) -> arm -> runs
+    kind: dict[tuple[str, str], str] = {}
+    positive: list[tuple[str, str]] = []
+    for sit in args.situations:
+        for t in tasks(sit):
+            key = (sit, t["id"])
+            kind[key] = t.get("situation", sit)
+            if t.get("answers") or t.get("accept"):
+                positive.append(key)
+            for arm in arms:
+                for p in sorted((args.out / sit / arm).glob(f"{t['id']}.r*.jsonl")):
+                    r = parse(p)
+                    r["correct"] = grade(sit, t, r["final"])
+                    runs.setdefault(key, {}).setdefault(arm, []).append(r)
+    controls = [k for k in kind if k not in positive]
+
+    def of(key, arm) -> list[dict]:
+        return runs.get(key, {}).get(arm, [])
+
+    def acc(key, arm) -> float | None:
+        rs = of(key, arm)
+        return mean([bool(r["correct"]) for r in rs]) if rs else None
+
+    print(f"tasks: {len(positive)} positive, {len(controls)} controls\n")
+    print("| Positives correct | " + " | ".join(arms) + " |")
+    print("| ---- " * (len(arms) + 1) + "|")
+    groups: dict[str, list] = {"all": positive}
+    for k in positive:
+        groups.setdefault(k[0], []).append(k)
+        groups.setdefault(kind[k], []).append(k)
+    for g, ks in groups.items():
+        cells = [f"{sum(bool(r['correct']) for k in ks for r in of(k, a))}/{sum(len(of(k, a)) for k in ks)}"
+                 for a in arms]
+        print(f"| {g} | " + " | ".join(cells) + " |")
+
+    def diff(a, b, ks) -> str:
+        d = [acc(k, a) - acc(k, b) for k in ks if acc(k, a) is not None and acc(k, b) is not None]
+        lo, hi = boot(d)
+        return (f"{mean(d):+.3f} [{lo:+.3f}, {hi:+.3f}] "
+                f"({sum(x > 0 for x in d)} gained, {sum(x < 0 for x in d)} lost)")
+
+    print()
+    for a, b in pairs:
+        print(f"{a} vs {b}: all {diff(a, b, positive)}")
+        for sit in args.situations:
+            print(f"    {sit}: {diff(a, b, [k for k in positive if k[0] == sit])}")
+
+    print("\nControls (None = check by hand):")
+    for k in controls:
+        print(" ", k, {a: [r["correct"] for r in of(k, a)] for a in arms})
+
+    def ratio(a, b, field) -> str:
+        """Geometric mean over tasks of the per-task mean ratio a / b."""
+        logs = []
+        for k in kind:
+            xa, xb = [r[field] for r in of(k, a)], [r[field] for r in of(k, b)]
+            if xa and xb and mean(xa) > 0 and mean(xb) > 0:
+                logs.append(math.log(mean(xa) / mean(xb)))
+        lo, hi = boot(logs)
+        return f"×{math.exp(mean(logs)):.2f} [×{math.exp(lo):.2f}, ×{math.exp(hi):.2f}]"
+
+    print("\n| Paired over all tasks | " + " | ".join(f"{a} / {b}" for a, b in pairs) + " |")
+    print("| ---- " * (len(pairs) + 1) + "|")
+    for f in RATIOS:
+        print(f"| {f} | " + " | ".join(ratio(a, b, f) for a, b in pairs) + " |")
+
+    def every(arm) -> list[dict]:
+        return [r for k in kind for r in of(k, arm)]
+
+    print("\n| Totals | " + " | ".join(arms) + " |")
+    print("| ---- " * (len(arms) + 1) + "|")
+    for label, fn in [
+        ("runs", lambda rs: str(len(rs))),
+        ("cost", lambda rs: f"${sum(r['cost'] for r in rs):.2f}"),
+        ("wall s", lambda rs: f"{sum(r['secs'] for r in rs):,.0f}"),
+        ("median tokens", lambda rs: f"{statistics.median([r['tokens'] for r in rs]) / 1000:.1f}k"),
+        ("searched", lambda rs: f"{sum(r['searches'] > 0 for r in rs)}/{len(rs)}"),
+        ("incomplete", lambda rs: str(sum(not r["complete"] for r in rs))),
+    ]:
+        print(f"| {label} | " + " | ".join(fn(every(a)) for a in arms) + " |")
+    for a in arms:
+        correct = sum(bool(r["correct"]) for k in positive for r in of(k, a))
+        if correct:
+            print(f"cost per correct answer, {a}: ${sum(r['cost'] for r in every(a)) / correct:.3f}")
+
+
+if __name__ == "__main__":
+    main()

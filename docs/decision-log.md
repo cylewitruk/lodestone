@@ -305,20 +305,21 @@ UserPromptSubmit and SubagentStart for Claude Code; SessionStart for Codex). The
 existing code, then points at lodestone, and fires only when a daemon serves the session's
 repository (or folder).
 
-**Opus 5.5, 28 tasks on stacks-core and LibreChat, 48 positive runs per arm**
-([details](../eval/situations/README.md#situational-run-opus-55-stacks-core-and-librechat-sit-json)):
+**v0.1.5, 28 tasks on stacks-core and LibreChat, Opus 5.5, 72 positive runs per arm**
+([details](../eval/situations/README.md#re-run-of-v015-three-models-sit-json)):
 
 | Arm | Correct | Cost per correct answer |
 | ---- | ---- | ---- |
-| No reminder | 27/48 | $0.296 |
-| Advice only (the same reminder text, no lodestone) | 37/48 | $0.227 |
-| Advice + lodestone (plugin) | **43/48** | $0.194 |
+| No reminder | 37/72 | $0.411 |
+| Advice only (the same reminder text, no lodestone) | 52/72 | $0.307 |
+| Advice + lodestone (plugin) | **66/72** | $0.255 |
 
-Plugin against advice only: +0.125 per task [+0.000, +0.271], +0.208 [+0.042, +0.417] on
-LibreChat, which Claude knows less well; wall time ×0.93 [×0.89, ×0.98]. On a private 185k-line
-Rust workspace, correctness was at the ceiling in both arms, but lodestone found the answer with
-half the tool calls and ×0.67 the tokens. Most of the gain over nothing is the advice; lodestone
-adds the most where guessing names fails.
+Plugin against advice only: +0.194 per task [+0.083, +0.333], no task lost, on both
+repositories. Sonnet 5.5 (+0.194 over nothing, searching in 37% of runs) and Fable 5.2 (+0.333)
+gain too. Runs cost ×1.05–1.14 and use ×1.17–1.42 the tokens, mostly the ~1.7k tokens of tool
+schemas, reminder and skill listing re-read on every turn; wall time is unchanged. On a private
+185k-line Rust workspace (v0.1.0), correctness was at the ceiling in both arms, but lodestone
+found the answer with half the tool calls and ×0.67 the tokens.
 
 Why it is shaped this way (Sonnet, stacks-core, 624 runs unless noted):
 

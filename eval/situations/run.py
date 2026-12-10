@@ -95,6 +95,8 @@ def run_one(args, situation: str, arm: str, t: dict, rep: int) -> None:
     ]
     if args.effort:
         cmd += ["--effort", args.effort]
+    if args.system:
+        cmd += ["--append-system-prompt", args.system]
     allowed = ([LODE_TOOLS] if lodestone else []) + ([args.allow] if args.allow else [])
     if allowed:
         cmd += ["--allowedTools", ",".join(allowed)]
@@ -138,6 +140,8 @@ def main() -> None:
                     "is the desktop app's set, where searching is `grep` in Bash")
     ap.add_argument("--allow", default="", help="more tools a run may use unasked, e.g. `Bash`")
     ap.add_argument("--plugin", type=Path, default=PLUGIN, help="plugin directory for arm `shipped`")
+    ap.add_argument("--system", default="", help="text appended to every run's system prompt, e.g. "
+                    "telling the agent the repository is private to damp recalled names")
     ap.add_argument("--socket", type=Path, help="the daemon's socket, for the plugin's hook "
                     "(default: the configured one)")
     args = ap.parse_args()

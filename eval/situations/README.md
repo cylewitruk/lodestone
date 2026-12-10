@@ -407,3 +407,83 @@ A result line averages 148 characters (about 42 tokens): location 31%, signature
 about 330 tokens per search, about 0.5% of a median run, and loses 5 of 78 hits; 24 stays.
 - An earlier 5-task sample found a self-match bug: an agent pasted the refactor target without
   its comments, so it came back as its own first result. Comments are now ignored.
+
+## Re-run of v0.1.5: three models (`sit-*.json`)
+
+The same 28 tasks as the situational run, against v0.1.5 (the advice-first reminder, the two
+search tools with 24 results, doc passages, and the reminder for subagents). `plugin-remind/` was
+synced to the shipped advice word for word first; it had drifted when the reminder gained its
+locate sentence. One daemon per repository, Agent tool allowed, user CLAUDE.md excluded, medium
+effort. `paired.py` gives the paired figures below.
+
+```bash
+python3 run.py <out> --repo ../corpus --port 4611 --situations sit-stacks \
+  --arms none,remind,shipped --reps 3 --model opus --effort medium --subagents
+python3 paired.py <out> sit-stacks sit-librechat --arms none,remind,shipped
+```
+
+Retrieval first (`lode bench`): every set matches the doc-passages column of the decision log,
+except one question of the original stacks set at top 24 (0.797 against 0.812).
+
+| Positives correct | Opus 5.5 (3 reps) | Sonnet 5.5 (3 reps) | Fable 5.2 (1 rep) |
+| ---- | ---- | ---- | ---- |
+| none | 37/72 | 25/72 | 12/24 |
+| remind | 52/72 | — | — |
+| shipped | **66/72** | **39/72** | **20/24** |
+| shipped − none, per task | +0.403 [+0.222, +0.597] | +0.194 [+0.083, +0.333] | +0.333 [+0.167, +0.542] |
+| Tasks gained / lost | 11 / 0 | 8 / 0 | 8 / 0 |
+| Runs that searched | 71/84 | 31/84 | 26/28 |
+| Cost per correct answer, none → shipped | $0.411 → $0.255 | $0.235 → $0.153 | $0.927 → $0.614 |
+
+Opus by situation and repository:
+
+| Positives correct | none | remind | shipped |
+| ---- | ---- | ---- | ---- |
+| stacks-core | 22/36 | 29/36 | **36/36** |
+| LibreChat | 15/36 | 23/36 | **30/36** |
+| write | 4/18 | 7/18 | 15/18 |
+| review | 6/18 | 16/18 | 18/18 |
+| refactor | 9/18 | 11/18 | 15/18 |
+| locate | 18/18 | 18/18 | 18/18 |
+
+Per task, **`shipped` vs `remind` +0.194 [+0.083, +0.333]** (8 gained, 0 lost), +0.194
+[+0.028, +0.389] on each repository; `remind` vs none +0.208 [+0.083, +0.347].
+
+| Paired over tasks | Opus: shipped / remind | Opus: shipped / none | Sonnet: shipped / none | Fable: shipped / none |
+| ---- | ---- | ---- | ---- | ---- |
+| Cost | ×1.06 [×1.01, ×1.11] | ×1.11 [×1.04, ×1.20] | ×1.05 [×0.99, ×1.12] | ×1.14 [×1.05, ×1.24] |
+| Tokens | ×1.17 [×1.08, ×1.27] | ×1.33 [×1.16, ×1.59] | ×1.18 [×1.04, ×1.38] | ×1.42 [×1.21, ×1.67] |
+| Wall time | ×0.98 [×0.93, ×1.04] | ×0.99 [×0.94, ×1.05] | ×0.99 [×0.89, ×1.08] | ×1.06 [×0.98, ×1.15] |
+| Grep calls | ×0.76 [×0.66, ×0.86] | ×0.83 [×0.66, ×1.04] | ×0.83 [×0.58, ×1.08] | ×0.93 [×0.77, ×1.10] |
+
+- **The gain over the advice is now clear on both repositories**: +0.19 per task, no task lost,
+  against +0.125 with an interval touching zero before. Opus solved every stacks-core task in
+  every run, including pw1, which no arm had solved before (3/3, against 0/3 with the advice).
+- **Every model gains, none loses a task.** Sonnet searched in only 37% of runs, so its gain
+  comes from a third of them; without lodestone it solved no write task (0/18).
+- **Runs cost more; correct answers cost less.** Tokens are ×1.17–1.42 per run, mostly fixed
+  context: the first prompt is about 1,700 tokens longer in `shipped` (tool schemas, reminder,
+  skill listing) and is re-read as a cache hit on each of the median 7 turns. Search results
+  add about 1k tokens per run. Billed cost is ×1.05–1.14 and wall time unchanged.
+- **Tokens until the answer was seen** (`effort.py`) no longer favour `shipped` (31k against
+  28k on stacks-core): `shipped` finds the hard answers the other arms miss, which take longer,
+  so medians over found runs are not comparable.
+- **Controls:** all 76 control runs pass by hand, both Fable passes included; no reply claimed a
+  false equivalent, and the few suggestions point at real libraries (chrono, strsim).
+- **Unsolved:** lw3 and lr1 in every arm and model (lw3 once, in the run below).
+
+### Memorised names (Fable 5.2)
+
+LibreChat's commit predates the models' training data, and stacks-core's helpers are years older
+than its commit, so `none` can grep names it remembers. The same Fable cells again with
+`run.py --system` telling the agent the codebase is private and unseen, so it should not rely on
+remembered names or locations:
+
+| Fable 5.2, 1 rep | none | shipped | Per task | Grep calls, shipped / none |
+| ---- | ---- | ---- | ---- | ---- |
+| As is | 12/24 | 20/24 | +0.333 [+0.167, +0.542] (8 / 0) | ×0.93 |
+| Told it is private | 15/24 | 21/24 | +0.250 [+0.042, +0.458] (7 / 1) | ×0.74 |
+
+Told the code is unfamiliar, the agent without lodestone did better (12 → 15), not worse: it
+looked instead of answering from memory. Lodestone still leads, by less. One run per cell, so
+this is direction only; a test without memorisation needs code the model has not seen.
