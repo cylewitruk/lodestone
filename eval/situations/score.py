@@ -144,14 +144,22 @@ def combined(query: str) -> bool:
     return len(query.split()) >= 5 and bool(IDENT.search(query))
 
 
+def context(usage: dict) -> int:
+    """The prompt one model call sees: uncached, cache-written and cache-read input."""
+    return sum(usage.get(k, 0) for k in ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"))
+
+
 def parse(path: Path) -> dict:
     calls, text, result = [], "", None
+    main_calls = []  # usage of each of the session's own model calls (not subagents')
     for line in path.read_text().splitlines():
         try:
             ev = json.loads(line)
         except json.JSONDecodeError:
             continue
         if ev.get("type") == "assistant":
+            if ev.get("parent_tool_use_id") is None:
+                main_calls.append(ev.get("message", {}).get("usage", {}))
             for b in ev.get("message", {}).get("content", []):
                 if b.get("type") == "tool_use":
                     calls.append((b["name"], b.get("input", {})))
@@ -183,6 +191,11 @@ def parse(path: Path) -> dict:
         "similar": names.count(SIMILAR),
         "grep_first": bool(greps) and (first_search is None or greps[0] < first_search),
         "queries": queries,
+        # Largest prompt of the session's own calls: how much context the run ended up holding.
+        "peak": max(map(context, main_calls), default=0),
+        # Cache written by the first call: the prompt prefix a warm session would read instead.
+        "first_write": main_calls[0].get("cache_creation_input_tokens", 0) if main_calls else 0,
+        "models": r.get("modelUsage", {}),
     }
 
 

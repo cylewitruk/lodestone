@@ -305,27 +305,32 @@ UserPromptSubmit and SubagentStart for Claude Code; SessionStart for Codex). The
 existing code, then points at lodestone, and fires only when a daemon serves the session's
 repository (or folder).
 
-**Opus 5.5, 28 tasks on stacks-core and LibreChat, 48 positive runs per arm**
-([details](../eval/situations/README.md#situational-run-opus-55-stacks-core-and-librechat-sit-json)):
+**v0.1.5, 28 tasks on stacks-core and LibreChat, Opus 5.5 at medium effort, 72 positive runs per arm**
+([details](../eval/situations/README.md#re-run-of-v015-three-models-two-effort-levels-sit-json)):
 
 | Arm | Correct | Cost per correct answer |
 | ---- | ---- | ---- |
-| No reminder | 27/48 | $0.296 |
-| Advice only (the same reminder text, no lodestone) | 37/48 | $0.227 |
-| Advice + lodestone (plugin) | **43/48** | $0.194 |
+| No reminder | 37/72 (51%) | $0.411 |
+| Advice only (the same reminder text, no lodestone) | 52/72 (72%) | $0.307 |
+| Advice + lodestone (plugin) | **66/72 (92%)** | $0.236 |
 
-Plugin against advice only: +0.125 per task [+0.000, +0.271], +0.208 [+0.042, +0.417] on
-LibreChat, which Claude knows less well; wall time ×0.93 [×0.89, ×0.98]. On a private 185k-line
-Rust workspace, correctness was at the ceiling in both arms, but lodestone found the answer with
-half the tool calls and ×0.67 the tokens. Most of the gain over nothing is the advice; lodestone
-adds the most where guessing names fails.
+Plugin against advice only: +19 percentage points [+8, +33] at medium effort and +15 [+3, +31]
+at high, no task lost at medium. Sonnet 5.5 gains +14 [+1, +28] at high effort, where it uses
+lodestone in 62% of runs, but only +6 (not significant) at medium, where it does in 35%; Fable 5.2
+gains +12 at medium and ties at high, where the advice alone reaches 92%. Priced as tasks inside
+an already-cached session, runs cost −11% to +11% of advice-only runs, cost per correct answer is
+lowest with the plugin in 7 of 8 model and effort sets, and peak context grows 2–9%, mostly the
+~1.7k tokens of tool schemas, reminder and skill listing. A tip not to treat a missed search as
+proof of absence helped Fable at medium effort and leaned negative for Sonnet, so it is not
+shipped. On a private 185k-line Rust workspace (v0.1.0), correctness was at the ceiling in both
+arms, but lodestone found the answer with half the tool calls and a third fewer tokens.
 
 Why it is shaped this way (Sonnet, stacks-core, 624 runs unless noted):
 
 - **The skill alone does nothing:** it was never loaded in any of 576 runs, with any description.
   Its listing text still steers agents: request-matching wording ("Use when asked to write, add or
   implement a function, … or to review, refactor or deduplicate code") made them search in 48% of
-  write runs and lifted correctness 24 → 36/54 (+0.204 [+0.056, +0.389]); "Use before writing…"
+  write runs and lifted correctness 24 → 36/54 (+20 percentage points [+6, +39]); "Use before writing…"
   reached 6%.
 - **The reminder is what gets agents searching:** write runs searched 50% with it against 6%
   without; review 69% against 31%, refactor 97% against 43%. Locate tasks, where grep suffices,
