@@ -1382,14 +1382,15 @@ fn sessions_search_their_own_worktree_never_another_checkouts() {
         "{reminder}"
     );
     assert_eq!(agy(&stray), json!({}));
-    // Every prompt in a served directory asks for a search; the reminder comes first, once, in a
-    // session no other hook has reminded.
-    let prompt = |cwd: &Path, id: Option<&str>| {
+    // Every typed prompt in a served directory asks for a search; the reminder comes first, once,
+    // in a session no other hook has reminded.
+    let submit = |cwd: &Path, id: Option<&str>, text: &str| {
         hook(
             "prompt-submit",
-            json!({ "cwd": cwd, "session_id": id, "prompt": "hi" }),
+            json!({ "cwd": cwd, "session_id": id, "prompt": text }),
         )
     };
+    let prompt = |cwd: &Path, id: Option<&str>| submit(cwd, id, "hi");
     let asks = |out: &str| {
         out.contains("UserPromptSubmit") && out.contains("at least one lodestone search")
     };
@@ -1403,6 +1404,11 @@ fn sessions_search_their_own_worktree_never_another_checkouts() {
     let anonymous = prompt(&core, None);
     assert!(asks(&anonymous) && !reminds(&anonymous), "{anonymous}");
     assert_eq!(prompt(&stray, Some("s3")), "");
+    // A prompt the harness wrote asks for nothing, but still brings a new session its reminder.
+    let event = "<task-notification>done</task-notification>";
+    assert_eq!(submit(&core, Some("s2"), event), "");
+    let opening = submit(&core, Some("s4"), event);
+    assert!(!asks(&opening) && reminds(&opening), "{opening}");
     // Each subagent is reminded, whatever its session has had.
     for _ in 0..2 {
         let sub = hook(
