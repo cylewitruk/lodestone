@@ -3,6 +3,7 @@
 
 mod install;
 mod marker;
+mod prompt;
 mod relay;
 
 use std::path::{Path, PathBuf};
@@ -57,8 +58,9 @@ fn reminder(served: &Served) -> String {
 pub enum HookEvent {
     /// Every session start, resume and compaction.
     SessionStart,
-    /// Each prompt; adds the reminder only when the session has not had it, for harnesses that
-    /// skip SessionStart hooks at startup (Claude Code in the desktop app).
+    /// Each prompt: asks for a lodestone search when a person typed it, after the reminder when the
+    /// session has not had it (harnesses that skip SessionStart hooks at startup: Claude Code in the
+    /// desktop app).
     UserPromptSubmit,
     /// Every subagent start: a subagent sees none of its parent session's reminders.
     SubagentStart,
@@ -117,17 +119,19 @@ pub fn output(client: Harness, event: HookEvent, context: Option<&str>) -> Optio
     Some(out.to_string())
 }
 
-/// The context `event`'s hook adds in session `session` (the harness's id) in `dir`: the
-/// reminder when `dir` is in a registered worktree, otherwise `None`.
+/// The context `event`'s hook adds in session `session` (the harness's id) in `dir` when lodestone
+/// serves `dir`, otherwise `None`. `text` is the submitted prompt, if the event has one.
 ///
-/// The session's own hooks keep its marker (see `marker`) current. `UserPromptSubmit` adds the
-/// reminder only when it writes a session's first marker, so never without a session id;
-/// `SessionStart` always adds it, since a compacted session has lost it. `SubagentStart` always
-/// adds it too, and leaves the marker to the session. `PreToolUse` adds nothing.
+/// The session's own hooks keep its marker (see `marker`) current. `SessionStart` always adds the
+/// reminder, since a compacted session has lost it; `SubagentStart` always adds it too, and leaves
+/// the marker to the session. `UserPromptSubmit` adds the reminder when it writes a session's first
+/// marker (so never without a session id), then [`prompt::LINE`] unless the harness wrote the prompt
+/// itself. `PreToolUse` adds nothing.
 pub fn hook(
     event: HookEvent,
     dir: &Path,
     session: Option<&str>,
+    text: Option<&str>,
     config: &Config,
     config_path: Option<&Path>,
 ) -> Option<String> {
@@ -149,13 +153,26 @@ pub fn hook(
             tracing::warn!("{e:#}");
         }
     }
-    let remind = match event {
-        HookEvent::SessionStart | HookEvent::SubagentStart => true,
-        HookEvent::UserPromptSubmit => path.is_some() && previous.is_none(),
-        HookEvent::PreToolUse => false,
-    };
-    let served = remind.then(|| serves(dir, config, config_path)).flatten()?;
-    Some(reminder(&served))
+    Some(match event {
+        HookEvent::SessionStart | HookEvent::SubagentStart => {
+            reminder(&serves(dir, config, config_path)?)
+        }
+        HookEvent::UserPromptSubmit => {
+            let first = path.is_some() && previous.is_none();
+            let typed = !text.is_some_and(prompt::is_automated);
+            if !first && !typed {
+                return None;
+            }
+
+            let served = serves(dir, config, config_path)?;
+            match (first, typed) {
+                (true, true) => format!("{} {}", reminder(&served), prompt::LINE),
+                (true, false) => reminder(&served),
+                (false, _) => prompt::LINE.to_string(),
+            }
+        }
+        HookEvent::PreToolUse => return None,
+    })
 }
 
 /// What the daemon serves `dir`, if anything.

@@ -250,9 +250,10 @@ struct HookArgs {
 enum HookCmd {
     /// Print the lodestone reminder in a registered repository; start the daemon if needed.
     SessionStart,
-    /// The same, on a session's first prompt only, unless a session-start hook already ran.
+    /// Ask for a lodestone search at each typed prompt, after the reminder if the session has not
+    /// had it.
     PromptSubmit,
-    /// The same, for each subagent.
+    /// Print the reminder for each subagent.
     SubagentStart,
     /// A hook this `lode` does not know, from a newer install: nothing to add.
     #[command(external_subcommand)]
@@ -516,6 +517,7 @@ fn run(cli: Cli, mut config: Config) -> anyhow::Result<()> {
                 event,
                 &input.dir,
                 input.session.as_deref(),
+                input.prompt.as_deref(),
                 &config,
                 cli.config.as_deref(),
             );
@@ -828,6 +830,8 @@ struct HookInput {
     dir: PathBuf,
     /// The harness's session id.
     session: Option<String>,
+    /// The submitted prompt, for a prompt hook.
+    prompt: Option<String>,
 }
 
 impl HookInput {
@@ -850,6 +854,7 @@ impl HookInput {
                 .as_str()
                 .or_else(|| json["conversationId"].as_str())
                 .map(String::from),
+            prompt: json["prompt"].as_str().map(String::from),
         })
     }
 }

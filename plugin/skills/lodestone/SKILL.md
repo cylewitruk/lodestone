@@ -25,8 +25,10 @@ nothing.
 
 ## semantic_code_search
 
-`query` is one sentence describing the behaviour in plain words; `example_identifiers` are three
-to five guessed function or type names in the codebase's naming style. Wrong guesses still help.
+`query` is one sentence describing, in plain words, the generic step the code performs rather than
+your task: existing helpers are named for what they do. For a larger task, search for each step.
+`example_identifiers` are three to five guessed function or type names in the codebase's naming
+style. Wrong guesses still help.
 
 ```json
 {"query": "parse a duration such as \"5m\" or \"2h\" into seconds",

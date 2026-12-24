@@ -303,7 +303,27 @@ Measured with an earlier model (CodeRankEmbed, no reranker), still the reference
 **Current:** `lode install` adds a skill, the MCP server and reminder hooks (SessionStart,
 UserPromptSubmit and SubagentStart for Claude Code; SessionStart for Codex). The reminder leads with general advice to find and reuse
 existing code, then points at lodestone, and fires only when a daemon serves the session's
-repository (or folder).
+repository (or folder). In Claude Code, each typed prompt also gets one line asking for at least
+one lodestone search before answering if the task involves code, and `semantic_code_search` asks
+for the generic step the code performs rather than the task's own nouns.
+
+- **The per-prompt line** took Sonnet 5.5 (medium effort) from searching in 35% of runs to 100%,
+  and from 56% to 82% correct on the 28 situational tasks; Opus 5.5 and Fable 5.2, which already
+  searched, did not change. That was the unconditional wording ("Before you answer, run at least
+  one lodestone search for this task: …").
+- **It is conditional and skips automated prompts because of real use.** Four days of the
+  unconditional line in Claude Code's desktop app (8 sessions, one repository) took typed prompts
+  with a search from 9/484 to 179/193. Of the 749 searches, 24 led to opening a file new to the
+  session and 7 put a newly found name into code. 452 answered prompts the harness wrote itself,
+  and those gave 2 of the 24. Greps per prompt did not fall. The conditional wording did 6 points
+  worse than the unconditional one in the situational runs, within noise [−15, +1], but nearly
+  every prompt there is a code task.
+- **The generic-step `query` wording**: agents' missed searches described their whole task
+  ("a 33-byte compressed public key") while the answer was a generic helper ("a fixed-length byte
+  buffer"). The wording recovered those tasks and added 4 to 6 points in every model.
+- **Together**, run beside the previous plugin: Sonnet 53% → 85% on the 28 tasks, and 86% → 91% on
+  52 held-out tasks no change was designed on; no task lost by Opus or Fable. Details in
+  [eval/situations/README.md](../eval/situations/README.md).
 
 **Opus 5.5, 28 tasks on stacks-core and LibreChat, 48 positive runs per arm**
 ([details](../eval/situations/README.md#situational-run-opus-55-stacks-core-and-librechat-sit-json)):
